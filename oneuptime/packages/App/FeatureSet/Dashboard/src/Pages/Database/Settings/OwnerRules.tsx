@@ -1,0 +1,141 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getOwnerRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
+import RuleSettingsPageProps from "../../RuleSettingsPageProps";
+import PageMap from "../../../Utils/PageMap";
+import RuleViewPageUtil from "../../../Utils/RuleViewPage";
+import {
+  getOwnerRuleActionFields,
+  getOwnerRuleFormSteps,
+} from "../../../Utils/Form/ResourceRuleForm";
+import Route from "Common/Types/API/Route";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import RuleTable from "Common/UI/Components/RuleRun/RuleTable";
+import { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import FieldType from "Common/UI/Components/Types/FieldType";
+import DatabaseServerOwnerRule from "Common/Models/DatabaseModels/DatabaseServerOwnerRule";
+import React, { FunctionComponent, ReactElement } from "react";
+import Label from "Common/Models/DatabaseModels/Label";
+
+const databaseServerOwnerDocumentation: string = getOwnerRuleHelpMarkdown({
+  nouns: { singular: "database", plural: "databases" },
+  topics: [
+    {
+      topic: "Matching Discovered Databases",
+      markdown: `A database OneUptime discovers is named after its engine and endpoint, such as \`PostgreSQL db.prod:5432\`. So **Database Name** starts with \`PostgreSQL\` matches every PostgreSQL database.`,
+    },
+  ],
+});
+
+const DatabaseServerOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
+  props: RuleSettingsPageProps,
+): ReactElement => {
+  return (
+    <RuleTable<DatabaseServerOwnerRule>
+      modelType={DatabaseServerOwnerRule}
+      viewRuleId={RuleViewPageUtil.getViewRuleId(
+        props,
+        DatabaseServerOwnerRule,
+      )}
+      listRoute={RuleViewPageUtil.getListRoute(
+        PageMap.DATABASE_SETTINGS_OWNER_RULES,
+      )}
+      getRuleViewRoute={(rule: DatabaseServerOwnerRule): Route => {
+        return RuleViewPageUtil.getRuleViewRoute(
+          PageMap.DATABASE_SETTINGS_OWNER_RULE_VIEW,
+          rule,
+        );
+      }}
+      id="database-server-owner-rules-table"
+      name="Settings > Database Owner Rules"
+      userPreferencesKey="database-server-owner-rules-table"
+      saveFilterProps={{
+        tableId: "database-server-owner-rules-table",
+      }}
+      isDeleteable={true}
+      isEditable={true}
+      isCreateable={true}
+      createEditModalWidth={ModalWidth.Large}
+      cardProps={{
+        title: "Database Owner Rules",
+        description:
+          "Auto-assign owner users and teams when matching databases are created.",
+      }}
+      helpContent={{
+        title: "How Database Owner Rules Work",
+        description: "Match databases and add owner users/teams automatically.",
+        markdown: databaseServerOwnerDocumentation,
+      }}
+      sortBy="name"
+      sortOrder={SortOrder.Ascending}
+      selectMoreFields={{ isEnabled: true }}
+      filters={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { isEnabled: true },
+          title: "Enabled",
+          type: FieldType.Boolean,
+        },
+      ]}
+      columns={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { description: true },
+          title: "Description",
+          type: FieldType.Text,
+        },
+        {
+          field: { isEnabled: true },
+          title: "Status",
+          type: FieldType.Boolean,
+          getElement: (item: DatabaseServerOwnerRule): ReactElement => {
+            return <EnabledPill isEnabled={item.isEnabled} />;
+          },
+        },
+      ]}
+      formSteps={getOwnerRuleFormSteps<DatabaseServerOwnerRule>()}
+      formFields={[
+        {
+          field: { databaseServerLabels: true },
+          title: "Database Labels",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Attributes",
+          sectionDescription:
+            "Filter databases by labels. Leave empty to skip the filter.",
+          fieldType: FormFieldSchemaType.MultiSelectDropdown,
+          dropdownModal: {
+            type: Label,
+            labelField: "name",
+            valueField: "_id",
+          },
+          required: false,
+          placeholder: "Select Database Labels",
+        },
+        {
+          field: { databaseServerNamePattern: true },
+          title: "Database Name",
+          description: "Leave empty to match any name.",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Pattern",
+          sectionDescription:
+            "Case-insensitive regexes. Database names start with the engine, so ^PostgreSQL matches every PostgreSQL database.",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "^PostgreSQL",
+        },
+        {
+          field: { databaseServerDescriptionPattern: true },
+          title: "Database Description",
+          stepId: "match-criteria",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "production|critical",
+        },
+        ...getOwnerRuleActionFields<DatabaseServerOwnerRule>(),
+      ]}
+      showRefreshButton={true}
+    />
+  );
+};
+
+export default DatabaseServerOwnerRulesPage;

@@ -1,2 +1,7 @@
 node_modules/
 .acde/
+.cache/
+runtime-bundle/
+oneuptime/**/node_modules/
+oneuptime/**/build/
+oneuptime/**/public/dist/

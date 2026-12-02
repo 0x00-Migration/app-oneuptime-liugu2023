@@ -1,0 +1,462 @@
+import {
+  PerformanceCodeLocation,
+  PerformanceFinding,
+} from "./CodeFixTaskContext";
+
+/*
+ * The JSON persisted on AIInsight.evidence.
+ *
+ * Evidence is computed DETERMINISTICALLY at detect time and stored verbatim
+ * because ClickHouse retention is short — the stored evidence must outlive
+ * the raw signals it was computed from (the FixPerformance taskContext
+ * precedent: by the time anyone looks, the spans/logs may already be gone).
+ * It is rendered in the dashboard and embedded in triage prompts, so every
+ * field must carry the real numbers and stand on its own.
+ *
+ * Exactly one of the per-type sections is set, matching the insight's
+ * AIInsightType. These shapes are a wire contract — do not rename
+ * fields.
+ */
+
+/*
+ * One frame of an exception's stack trace in the application's own code -
+ * not a library's, a framework's or the runtime's (StackTraceParser's
+ * inApp) - as the Exceptions product's AI section reads it: where the code
+ * a pull request would change is.
+ */
+export interface ExceptionInsightFrameEvidence {
+  functionName: string;
+  fileName: string;
+  // 0 when the stack trace named no line.
+  lineNumber: number;
+}
+
+// Evidence for NewException and ExceptionSpike insights.
+export interface ExceptionInsightEvidence {
+  exceptionMessage?: string | undefined;
+  exceptionType?: string | undefined;
+  // Occurrences in the recent (spike) window.
+  recentOccurrenceCount?: number | undefined;
+  // Average hourly occurrences over the prior baseline window.
+  baselineHourlyAverage?: number | undefined;
+  // recent rate / baseline rate.
+  spikeMultiplier?: number | undefined;
+  // Lifetime occurrence count of the exception.
+  totalOccurrenceCount?: number | undefined;
+  /*
+   * How many distinct TelemetryException groups (i.e. stack-trace variants of
+   * the same type + normalized message) this finding rolls up. 1 for the
+   * ordinary case; higher when one throw site surfaces on several call paths.
+   */
+  distinctExceptionGroupCount?: number | undefined;
+  // ISO-8601 — when the exception was first ever seen.
+  firstSeenAt?: string | undefined;
+  /*
+   * The service the exception was raised in, when its telemetry names one
+   * (the exception's primary entity is a service): what an AI rule matches.
+   */
+  serviceId?: string | undefined;
+  /*
+   * How many frames its stack trace has: 0 when it was recorded without
+   * one. Absent on findings filed before the Exceptions AI section read it.
+   */
+  stackFrameCount?: number | undefined;
+  /*
+   * The innermost frames of its stack trace in the application's own code,
+   * at most a few (Utils/Exceptions/ExceptionInsight): an empty list is a
+   * stack trace of library and runtime frames only. Absent on findings
+   * filed before the Exceptions AI section read it.
+   */
+  ownCodeFrames?: Array<ExceptionInsightFrameEvidence> | undefined;
+}
+
+// One exception of a service recorded with no stack trace.
+export interface ExceptionStackTraceGroupEvidence {
+  telemetryExceptionId: string;
+  // Sanitized (ExceptionSanitizer): written by the service, not OneUptime.
+  exceptionType: string;
+  exceptionMessage: string;
+  // Lifetime occurrences.
+  occurrenceCount: number;
+  // ISO-8601.
+  lastSeenAt: string;
+}
+
+/*
+ * Evidence for ExceptionMissingStackTrace insights: a service whose
+ * exceptions over the last day were recorded with no stack trace, so no
+ * frame says which of its code raised them (Utils/Exceptions/
+ * ExceptionInsight).
+ */
+export interface ExceptionStackTraceInsightEvidence {
+  serviceId: string;
+  // ISO-8601: the day read.
+  windowStartTime: string;
+  windowEndTime: string;
+  // The loudest of them, loudest first.
+  exceptions: Array<ExceptionStackTraceGroupEvidence>;
+  /*
+   * All of them: how many kinds of exception, and how often they happened
+   * since each was first seen (their lifetime occurrence counts, summed).
+   */
+  exceptionCount: number;
+  occurrenceCount: number;
+  /*
+   * The service's exceptions of the same day that did carry a stack trace:
+   * 0 when none did - its exceptions are recorded without one - else only
+   * some places in its code raise exceptions without one.
+   */
+  withStackTraceCount: number;
+}
+
+// Evidence for ErrorLogSpike insights.
+export interface LogSpikeInsightEvidence {
+  recentErrorCount: number;
+  baselineHourlyAverage: number;
+  spikeMultiplier: number;
+  windowMinutes: number;
+  topServices: Array<{ serviceName: string; count: number }>;
+}
+
+// Evidence for TraceLatencyRegression insights.
+export interface LatencyInsightEvidence {
+  recentP99Ms: number;
+  baselineP99Ms: number;
+  regressionMultiplier: number;
+  operationName?: string | undefined;
+  sampleTraceId?: string | undefined;
+  // Deterministic span-tree findings drilled from the sample trace.
+  performanceFindings?: Array<PerformanceFinding> | undefined;
+  // code.* attribute locations for stack-trace-style repo resolution.
+  codeLocations?: Array<PerformanceCodeLocation> | undefined;
+}
+
+// Evidence for DataDrift insights: a table's rows, or a data check's value, week over week.
+export interface DataDriftInsightEvidence {
+  metricName: string;
+  // The table's "schema.table", or the check's name.
+  subject: string;
+  recentMean: number;
+  priorMean: number;
+  relativeChange: number;
+}
+
+// Evidence for MetricDrift insights (week-over-week mean comparison).
+export interface MetricDriftInsightEvidence {
+  metricName: string;
+  primaryEntityId?: string | undefined;
+  recentWeekMean: number;
+  priorWeekMean: number;
+  relativeChangePercent: number;
+  recentSampleCount: number;
+  priorSampleCount: number;
+}
+
+// One side of a DeployRegression: a service's telemetry over one window.
+export interface DeployRegressionWindowEvidence {
+  durationMinutes: number;
+  spanCount: number;
+  errorSpanCount: number;
+  p99Ms: number;
+  exceptionCount: number;
+}
+
+/*
+ * Evidence for DeployRegression insights: the recorded change, and the
+ * service's telemetry in the window before and after it.
+ */
+export interface DeployRegressionInsightEvidence {
+  // The change event (ChangeEvent) the regression followed.
+  changeId: string;
+  // ISO-8601.
+  changeTime: string;
+  changeTitle: string;
+  changeType: string;
+  version?: string | undefined;
+  previousVersion?: string | undefined;
+  // Short.
+  commitSha?: string | undefined;
+  environment?: string | undefined;
+  // Where the change was recorded from (oneuptime.change.source).
+  source?: string | undefined;
+  // What moved, as ChangeImpact words it.
+  reasons: Array<string>;
+  before: DeployRegressionWindowEvidence;
+  after: DeployRegressionWindowEvidence;
+  newExceptionTypes: Array<{ exceptionType: string; occurrenceCount: number }>;
+}
+
+// One function next to the slow one in its profile: a caller or a callee.
+export interface ProfileInsightNeighbourEvidence {
+  functionName: string;
+  fileName: string;
+  // 0-100: its time from or below the slow function, as a share of the window.
+  share: number;
+}
+
+/*
+ * Evidence for ProfileHotspot insights: one function of a service's own
+ * code, its own-code share of the service's time over the window (the time
+ * in it and in the library, runtime and system code it calls), and - when
+ * it grew - the share it took in the baseline window.
+ */
+export interface ProfileInsightEvidence {
+  serviceId: string;
+  functionName: string;
+  // As the profile shows it ("" for a frame with no file).
+  fileName: string;
+  // The line of its heaviest stack; 0 when the profiler recorded none.
+  lineNumber: number;
+  /*
+   * The kind read, as the Profiler selects it ("cpu", "wall"), and its
+   * category (Utils/Profiles/ProfileTypes ProfileCategory).
+   */
+  profileType: string;
+  category: string;
+  // Why it was filed: "Hot" (a large share) or "Grew" (ProfileFixReason).
+  reason: string;
+  // 0-100.
+  ownShare: number;
+  ownShareBefore?: number | undefined;
+  functionSampleCount: number;
+  windowSampleCount: number;
+  // ISO-8601: the window read, and the one it was compared with.
+  windowStartTime: string;
+  windowEndTime: string;
+  baselineStartTime?: string | undefined;
+  baselineEndTime?: string | undefined;
+  // Who calls it, and what it spends its time calling, heaviest first.
+  callers: Array<ProfileInsightNeighbourEvidence>;
+  callees: Array<ProfileInsightNeighbourEvidence>;
+}
+
+/*
+ * What a failing operation failed with, read off a sample of its failed
+ * spans (Utils/Traces/TraceInsight): the most common error of the sample,
+ * already sanitized (ExceptionSanitizer) - an error message is written by
+ * whatever made the request fail, never by OneUptime.
+ */
+export interface TraceInsightErrorEvidence {
+  // The recorded exception's type and message, when the spans recorded one.
+  exceptionType?: string | undefined;
+  exceptionMessage?: string | undefined;
+  // The top frames of its stack trace, sanitized and cut.
+  stackTrace?: string | undefined;
+  // The span's own status message, when it set one.
+  statusMessage?: string | undefined;
+  // The HTTP or RPC status the failed request answered with.
+  statusCode?: string | undefined;
+  // How many of the sampled failed spans failed with this error.
+  sampleMatches: number;
+  sampleSize: number;
+}
+
+/*
+ * Evidence for the Traces product's insights (TraceSlowOperation,
+ * TraceFailingOperation, TraceMissingTracing): one service's operation over
+ * the window it was read in, and what was found in it. `kind` says which of
+ * the three it is; `gap` says, for missing tracing, what the traces lack.
+ */
+export interface TraceInsightEvidence {
+  serviceId: string;
+  // "Slow", "Failing" or "MissingTracing" (Utils/Traces/TraceInsight).
+  kind: string;
+  // MissingTracing only: "NoChildSpans", "UntracedTime" or "SilentFailures".
+  gap?: string | undefined;
+  // The operation (its span name), absent when the finding is the service's.
+  operationName?: string | undefined;
+  // ISO-8601: the hour it was read in.
+  windowStartTime: string;
+  windowEndTime: string;
+  // The operation's spans in the window, or the service's.
+  spanCount: number;
+  failedSpanCount?: number | undefined;
+  // The operation's (or the service's) latency over the window.
+  p50Ms?: number | undefined;
+  p99Ms?: number | undefined;
+  // The request the evidence was read from: a slow one, or a failed one.
+  sampleTraceId?: string | undefined;
+  sampleSpanId?: string | undefined;
+  // How long that request took.
+  sampleDurationMs?: number | undefined;
+  // Slow: the patterns worth fixing in it, the costliest first.
+  performanceFindings?: Array<PerformanceFinding> | undefined;
+  // UntracedTime: the span whose own work no span under it accounts for.
+  untracedSpanName?: string | undefined;
+  untracedMs?: number | undefined;
+  // Failing: what it failed with.
+  error?: TraceInsightErrorEvidence | undefined;
+  // NoChildSpans: its busiest operations, to start the tracing from.
+  topOperations?: Array<{ name: string; spanCount: number }> | undefined;
+  // code.* attribute locations, to find the repository that holds the code.
+  codeLocations?: Array<PerformanceCodeLocation> | undefined;
+}
+
+/*
+ * Evidence for the Logs product's insights (LogErrorPattern,
+ * LogMissingLogging, LogNoisyPattern): one service's logs over the hour they
+ * were read in, and what was found in them (Utils/Logs/LogInsight). `kind`
+ * says which of the three it is; `gap` says, for missing logging, what the
+ * logs lack. A message is kept as its pattern - every value that changes
+ * from line to line masked (Utils/Telemetry/LogErrorPattern), then
+ * sanitized - never as a line was logged: a log line may hold whatever the
+ * code put in it.
+ */
+export interface LogInsightEvidence {
+  serviceId: string;
+  // "Error", "MissingLogging" or "Noisy" (Utils/Logs/LogInsight).
+  kind: string;
+  // MissingLogging only: "SilentFailures" or "NoTraceContext".
+  gap?: string | undefined;
+  // ISO-8601: the hour it was read in.
+  windowStartTime: string;
+  windowEndTime: string;
+  // The service's logs in the window, at every severity.
+  logCount: number;
+  // Of them, the ones at Error or Fatal severity.
+  errorLogCount?: number | undefined;
+  // Error and Noisy: the message's pattern, and its lines in the window.
+  pattern?: string | undefined;
+  patternCount?: number | undefined;
+  // The severities its lines were logged at.
+  severities?: Array<string> | undefined;
+  /*
+   * A run of the message's own words, found as written in a line it was
+   * logged in: what the Logs viewer and a Logs monitor search the body for.
+   */
+  searchText?: string | undefined;
+  // Noisy: its share of the lines read, and how many were read.
+  patternPercent?: number | undefined;
+  sampledLogCount?: number | undefined;
+  // Error: the traces its lines were logged in, and a few of them.
+  traceCount?: number | undefined;
+  sampleTraceIds?: Array<string> | undefined;
+  // NoTraceContext: the logs that carried a trace id, and the service's spans.
+  tracedLogCount?: number | undefined;
+  serviceSpanCount?: number | undefined;
+  // SilentFailures: the operation, its spans and failed spans in the window.
+  operationName?: string | undefined;
+  operationSpanCount?: number | undefined;
+  failedSpanCount?: number | undefined;
+  // SilentFailures: the most recent failed requests read, none of which logged.
+  failedSampleSize?: number | undefined;
+  sampleTraceId?: string | undefined;
+  // SilentFailures: what the failed spans recorded, when they recorded it.
+  error?: TraceInsightErrorEvidence | undefined;
+  // code.* attribute locations, to find the repository that holds the code.
+  codeLocations?: Array<PerformanceCodeLocation> | undefined;
+}
+
+// Another attribute of the same metric that also took many values.
+export interface MetricInsightAttributeEvidence {
+  key: string;
+  valueCount: number;
+}
+
+/*
+ * Evidence for the Metrics product's insights (MetricHighCardinality,
+ * MetricHistogramBuckets, MetricMissingMetrics,
+ * MetricMissingRequestMetrics): one service's metric - or the service
+ * itself, for missing metrics and missing request metrics - over the hour
+ * it was read in, and what was found. `kind` says which of the four it is;
+ * `shape` says, for a high-cardinality metric, whether an attribute or the
+ * metric names carry the values (Utils/Metrics/MetricInsight). No
+ * attribute value is ever stored: only its key, how many values it took
+ * and what they look like - the values are whatever the code put there,
+ * ids and addresses among them.
+ */
+export interface MetricInsightEvidence {
+  serviceId: string;
+  // "HighCardinality", "HistogramBuckets", "MissingMetrics" or "MissingRequestMetrics".
+  kind: string;
+  // HighCardinality only: "Attribute" or "Name".
+  shape?: string | undefined;
+  // ISO-8601: the hour it was read in.
+  windowStartTime: string;
+  windowEndTime: string;
+  // The metric (HighCardinality by an attribute, HistogramBuckets).
+  metricName?: string | undefined;
+  // Its unit, as the metric catalog records it, when it has one.
+  unit?: string | undefined;
+  // Its data points in the hour (for metric names: theirs together).
+  dataPointCount?: number | undefined;
+  // HighCardinality by an attribute: the attribute and its values.
+  attributeKey?: string | undefined;
+  attributeValueCount?: number | undefined;
+  /*
+   * What the values look like: "Number", "Uuid", "HexId", "UrlWithIds",
+   * "Email", "Timestamp", "Text" or "Mixed" (MetricValueShape).
+   */
+  valueShape?: string | undefined;
+  // Other attributes of the metric that also took many values, worst first.
+  otherAttributes?: Array<MetricInsightAttributeEvidence> | undefined;
+  /*
+   * The SDK already folds the metric's new series into one overflow series
+   * (otel.metric.overflow): it reached its own cardinality limit.
+   */
+  hasOverflow?: boolean | undefined;
+  // HighCardinality by the names: the names with their ids collapsed.
+  namePattern?: string | undefined;
+  nameCount?: number | undefined;
+  /*
+   * HistogramBuckets: where its values fall - "BelowSmallestBucket",
+   * "AboveLargestBucket" or "NoBuckets" (MetricBucketProblem) - and the
+   * share of them there, 0-100.
+   */
+  bucketProblem?: string | undefined;
+  bucketShare?: number | undefined;
+  // The values it recorded, as the gate counted them.
+  valueCount?: number | undefined;
+  // Its bucket bounds: how many, the smallest above zero and the largest.
+  boundCount?: number | undefined;
+  smallestBound?: number | undefined;
+  largestBound?: number | undefined;
+  // Its bounds are the OpenTelemetry SDKs' default ones.
+  hasDefaultBounds?: boolean | undefined;
+  // The smallest and largest values recorded, when the SDK sent them.
+  minValue?: number | undefined;
+  maxValue?: number | undefined;
+  /*
+   * MissingMetrics and MissingRequestMetrics: the service's spans in the
+   * hour, and its failed ones.
+   */
+  spanCount?: number | undefined;
+  failedSpanCount?: number | undefined;
+  /*
+   * MissingMetrics: its busiest operations, to start the metrics from.
+   * MissingRequestMetrics: its busiest requests - the spans where work
+   * enters it.
+   */
+  topOperations?: Array<{ name: string; spanCount: number }> | undefined;
+  // Both: the language its telemetry SDK reported, when it did.
+  sdkLanguage?: string | undefined;
+  /*
+   * MissingRequestMetrics: what its requests are, as its entry spans say -
+   * "Http", "Rpc" or "Messaging" (MetricServedProtocol), in that order -
+   * and so which request metrics it lacks.
+   */
+  servedProtocols?: Array<string> | undefined;
+  /*
+   * MissingRequestMetrics: the metrics it sent in the hour - its busiest
+   * few by name, and how many there were when the hour's read held them
+   * all - so its metrics reach OneUptime, only none for its requests.
+   */
+  sentMetricNames?: Array<string> | undefined;
+  sentMetricCount?: number | undefined;
+}
+
+export interface AIInsightEvidence {
+  exception?: ExceptionInsightEvidence | undefined;
+  logSpike?: LogSpikeInsightEvidence | undefined;
+  latency?: LatencyInsightEvidence | undefined;
+  metricDrift?: MetricDriftInsightEvidence | undefined;
+  dataDrift?: DataDriftInsightEvidence | undefined;
+  deployRegression?: DeployRegressionInsightEvidence | undefined;
+  profile?: ProfileInsightEvidence | undefined;
+  trace?: TraceInsightEvidence | undefined;
+  exceptionStackTrace?: ExceptionStackTraceInsightEvidence | undefined;
+  log?: LogInsightEvidence | undefined;
+  metric?: MetricInsightEvidence | undefined;
+}
+
+export default AIInsightEvidence;

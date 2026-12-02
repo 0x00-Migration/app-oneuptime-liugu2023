@@ -1,0 +1,219 @@
+import PageComponentProps from "../PageComponentProps";
+import RunRuleNowModal, {
+  NetworkRuleKind,
+} from "../../Components/NetworkAutomation/RunRuleNowModal";
+import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
+import NetworkSiteAssignmentRule from "Common/Models/DatabaseModels/NetworkSiteAssignmentRule";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
+import IconProp from "Common/Types/Icon/IconProp";
+import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
+import FieldType from "Common/UI/Components/Types/FieldType";
+import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import React, {
+  Fragment,
+  FunctionComponent,
+  ReactElement,
+  useState,
+} from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+
+const NetworkSiteAssignmentRules: FunctionComponent<
+  PageComponentProps
+> = (): ReactElement => {
+  /*
+   * The rule a "Run now" is open for. Assignment rules have no name, so the
+   * modal identifies itself by what it is about to do instead.
+   */
+  const [ruleIdBeingRun, setRuleIdBeingRun] = useState<string | null>(null);
+
+  return (
+    <Fragment>
+      <ModelTable<NetworkSiteAssignmentRule>
+        modelType={NetworkSiteAssignmentRule}
+        id="network-site-assignment-rules-table"
+        userPreferencesKey="network-site-assignment-rules-table"
+        isDeleteable={true}
+        isEditable={true}
+        isCreateable={true}
+        isViewable={false}
+        showRefreshButton={true}
+        name="Network Site Assignment Rules"
+        /*
+         * Highest priority number first: the rule at the top wins when
+         * several match. Drag a rule to change its place; a new rule goes to
+         * the end, below the others.
+         */
+        sortBy="priority"
+        sortOrder={SortOrder.Descending}
+        enableDragAndDrop={true}
+        dragDropIndexField="priority"
+        cardProps={{
+          // The menu's name: "Assignment Rules" left out what they assign to.
+          title: "Site Assignment Rules",
+          description:
+            "Put devices into sites by address or name as they are added, or with Run Now. The highest matching rule wins: drag to reorder. A device you put in a site by hand stays there until its address or name changes.",
+        }}
+        noItemsMessage="No assignment rules yet. Add one to route newly discovered devices into the right site automatically."
+        actionButtons={[
+          {
+            title: "Run Now",
+            buttonStyleType: ButtonStyleType.NORMAL,
+            icon: IconProp.Play,
+            onClick: async (
+              item: NetworkSiteAssignmentRule,
+              onCompleteAction: VoidFunction,
+              onError: ErrorFunction,
+            ) => {
+              try {
+                setRuleIdBeingRun(item._id?.toString() || null);
+                onCompleteAction();
+              } catch (err) {
+                onCompleteAction();
+                onError(err as Error);
+              }
+            },
+          },
+        ]}
+        filters={[
+          {
+            field: {
+              site: {
+                name: true,
+              },
+            },
+            title: "Site",
+            type: FieldType.Entity,
+            filterEntityType: NetworkSite,
+            filterDropdownField: {
+              label: "name",
+              value: "_id",
+            },
+          },
+          {
+            field: {
+              subnetCidr: true,
+            },
+            title: "Subnet CIDR",
+            type: FieldType.Text,
+          },
+          {
+            field: {
+              hostnamePattern: true,
+            },
+            title: "Hostname Pattern",
+            type: FieldType.Text,
+          },
+        ]}
+        formSteps={[
+          { title: "Basic Info", id: "basic-info" },
+          { title: "Match Criteria", id: "match-criteria" },
+        ]}
+        formFields={[
+          {
+            field: {
+              site: true,
+            },
+            title: "Site",
+            stepId: "basic-info",
+            description: "The site matched devices are assigned to.",
+            fieldType: FormFieldSchemaType.Dropdown,
+            dropdownModal: {
+              type: NetworkSite,
+              labelField: "name",
+              valueField: "_id",
+            },
+            required: true,
+            placeholder: "Select Site",
+          },
+          {
+            field: {
+              subnetCidr: true,
+            },
+            title: "IP Address",
+            stepId: "match-criteria",
+            description:
+              "Devices and endpoints with an IP in this CIDR match. Set this, a hostname pattern, or both.",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            placeholder: "10.42.7.0/24",
+          },
+          {
+            field: {
+              hostnamePattern: true,
+            },
+            title: "Hostname",
+            stepId: "match-criteria",
+            description:
+              "A * pattern, such as *0664*, matched against the device's hostname, SNMP name, name and DNS name.",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            placeholder: "unit-1042-*",
+          },
+        ]}
+        columns={[
+          {
+            field: {
+              site: {
+                name: true,
+              },
+            },
+            title: "Site",
+            type: FieldType.Entity,
+            getElement: (item: NetworkSiteAssignmentRule): ReactElement => {
+              return (
+                <span className="text-sm text-gray-900">
+                  {item.site?.name || <TableEmptyValue />}
+                </span>
+              );
+            },
+          },
+          {
+            field: {
+              subnetCidr: true,
+            },
+            title: "Subnet CIDR",
+            type: FieldType.Element,
+            getElement: (item: NetworkSiteAssignmentRule): ReactElement => {
+              return (
+                <span className="text-sm text-gray-600">
+                  {item.subnetCidr || <TableEmptyValue />}
+                </span>
+              );
+            },
+          },
+          {
+            field: {
+              hostnamePattern: true,
+            },
+            title: "Hostname Pattern",
+            type: FieldType.Element,
+            hideOnMobile: true,
+            getElement: (item: NetworkSiteAssignmentRule): ReactElement => {
+              return (
+                <span className="text-sm text-gray-600">
+                  {item.hostnamePattern || <TableEmptyValue />}
+                </span>
+              );
+            },
+          },
+        ]}
+      />
+
+      {ruleIdBeingRun ? (
+        <RunRuleNowModal
+          ruleKind={NetworkRuleKind.SiteAssignment}
+          ruleId={ruleIdBeingRun}
+          onClose={() => {
+            setRuleIdBeingRun(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+    </Fragment>
+  );
+};
+
+export default NetworkSiteAssignmentRules;

@@ -1,0 +1,150 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getOwnerRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
+import RuleSettingsPageProps from "../../RuleSettingsPageProps";
+import PageMap from "../../../Utils/PageMap";
+import RuleViewPageUtil from "../../../Utils/RuleViewPage";
+import {
+  getOwnerRuleActionFields,
+  getOwnerRuleFormSteps,
+} from "../../../Utils/Form/ResourceRuleForm";
+import Route from "Common/Types/API/Route";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import RuleTable from "Common/UI/Components/RuleRun/RuleTable";
+import { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import FieldType from "Common/UI/Components/Types/FieldType";
+import MessageQueueOwnerRule from "Common/Models/DatabaseModels/MessageQueueOwnerRule";
+import React, { FunctionComponent, ReactElement } from "react";
+import Label from "Common/Models/DatabaseModels/Label";
+
+const messageQueueOwnerDocumentation: string = getOwnerRuleHelpMarkdown({
+  nouns: { singular: "queue", plural: "queues" },
+  topics: [
+    {
+      topic: "Matching Discovered Queues",
+      markdown: `A queue OneUptime discovers is named after its destination, such as \`orders.created\`. So **Queue Name** starts with \`orders.\` covers every queue for that destination.
+
+**Messaging System** is compared with both the queue's OpenTelemetry value (\`kafka\`, \`rabbitmq\`, \`aws_sqs\`) and its display name (\`Apache Kafka\`, \`RabbitMQ\`, \`Amazon SQS\`). So **Messaging System** equals \`kafka\`, or matches the pattern \`^kafka$\`, covers every Kafka topic.`,
+    },
+  ],
+});
+
+const MessageQueueOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
+  props: RuleSettingsPageProps,
+): ReactElement => {
+  return (
+    <RuleTable<MessageQueueOwnerRule>
+      modelType={MessageQueueOwnerRule}
+      viewRuleId={RuleViewPageUtil.getViewRuleId(props, MessageQueueOwnerRule)}
+      listRoute={RuleViewPageUtil.getListRoute(
+        PageMap.MESSAGE_QUEUES_SETTINGS_OWNER_RULES,
+      )}
+      getRuleViewRoute={(rule: MessageQueueOwnerRule): Route => {
+        return RuleViewPageUtil.getRuleViewRoute(
+          PageMap.MESSAGE_QUEUES_SETTINGS_OWNER_RULES_VIEW,
+          rule,
+        );
+      }}
+      id="message-queue-owner-rules-table"
+      name="Settings > Queue Owner Rules"
+      userPreferencesKey="message-queue-owner-rules-table"
+      saveFilterProps={{
+        tableId: "message-queue-owner-rules-table",
+      }}
+      isDeleteable={true}
+      isEditable={true}
+      isCreateable={true}
+      createEditModalWidth={ModalWidth.Large}
+      cardProps={{
+        title: "Queue Owner Rules",
+        description:
+          "Auto-assign owner users and teams when matching queues are created.",
+      }}
+      helpContent={{
+        title: "How Queue Owner Rules Work",
+        description: "Match queues and add owner users/teams automatically.",
+        markdown: messageQueueOwnerDocumentation,
+      }}
+      sortBy="name"
+      sortOrder={SortOrder.Ascending}
+      selectMoreFields={{ isEnabled: true }}
+      filters={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { isEnabled: true },
+          title: "Enabled",
+          type: FieldType.Boolean,
+        },
+      ]}
+      columns={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { description: true },
+          title: "Description",
+          type: FieldType.Text,
+        },
+        {
+          field: { isEnabled: true },
+          title: "Status",
+          type: FieldType.Boolean,
+          getElement: (item: MessageQueueOwnerRule): ReactElement => {
+            return <EnabledPill isEnabled={item.isEnabled} />;
+          },
+        },
+      ]}
+      formSteps={getOwnerRuleFormSteps<MessageQueueOwnerRule>()}
+      formFields={[
+        {
+          field: { messageQueueLabels: true },
+          title: "Queue Labels",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Attributes",
+          sectionDescription:
+            "Filter queues by labels. Leave empty to skip the filter.",
+          fieldType: FormFieldSchemaType.MultiSelectDropdown,
+          dropdownModal: {
+            type: Label,
+            labelField: "name",
+            valueField: "_id",
+          },
+          required: false,
+          placeholder: "Select Queue Labels",
+        },
+        {
+          field: { messageQueueNamePattern: true },
+          title: "Queue Name",
+          description: "Leave empty to match any name.",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Pattern",
+          sectionDescription:
+            "Case-insensitive regexes. Discovered queues are named after their destination, so ^orders\\. matches every queue starting with orders.",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "^orders\\.",
+        },
+        {
+          field: { messageQueueDescriptionPattern: true },
+          title: "Queue Description",
+          stepId: "match-criteria",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "production|critical",
+        },
+        {
+          field: { messageQueueSystemPattern: true },
+          title: "Messaging System",
+          stepId: "match-criteria",
+          description:
+            "Matched against the messaging.system value (kafka, rabbitmq, aws_sqs, ...) and its display name. ^kafka$ matches every Kafka topic.",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "^kafka$",
+        },
+        ...getOwnerRuleActionFields<MessageQueueOwnerRule>(),
+      ]}
+      showRefreshButton={true}
+    />
+  );
+};
+
+export default MessageQueueOwnerRulesPage;

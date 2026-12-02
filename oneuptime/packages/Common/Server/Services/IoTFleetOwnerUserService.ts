@@ -1,0 +1,10 @@
+import ProjectReferencesService from "./ProjectReferencesService";
+import Model from "../../Models/DatabaseModels/IoTFleetOwnerUser";
+
+export class Service extends ProjectReferencesService<Model> {
+  public constructor() {
+    super(Model);
+  }
+}
+
+export default new Service();

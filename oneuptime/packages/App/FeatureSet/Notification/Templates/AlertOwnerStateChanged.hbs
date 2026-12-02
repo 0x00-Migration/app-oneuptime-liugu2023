@@ -1,0 +1,55 @@
+{{> Start this}}
+
+{{!--
+  PREHEADER - the inbox preview line. A flap sends a create and a resolve
+  every few minutes and every one of them previewed as "Alert state has
+  changed", so the list gave the reader nothing to triage on.
+--}}
+{{> Logo this}}
+{{> EmailTitle title=(concat "Alert " alertNumber ": " alertTitle) }}
+
+{{> InfoBlock info="Alert state has changed"}}
+
+{{> DetailBoxStart this }}
+{{> StateTransition this}}
+{{> DetailBoxField title="Affected Resource:" plainText=resourcesAffected }}
+{{!--
+  WHY it changed. Populated from AlertStateTimeline.rootCause, which
+  MonitorAlert.resolveOpenAlert and AlertService.changeAlertState both write.
+  Without it a resolution email said only that the state changed, and a reader
+  could not tell a real recovery from a monitor oscillating around its
+  threshold.
+
+  `text=`, NOT `plainText=`, even though the fields around it are plainText:
+  this value is Markdown.convertToHTML output (which escapes the raw-HTML
+  tokens a user typed) and must render as HTML. Do not "align" it with its
+  neighbours.
+
+  `{{#if}}` rather than `{{#ifNotCond ... ""}}` because ifNotCond is a strict
+  !==, so an ABSENT var would pass it and render an empty bordered row.
+--}}
+{{#if stateChangeRootCause}}
+{{> DetailBoxField title="Root Cause:" blockText=stateChangeRootCause }}
+{{/if}}
+{{#ifNotCond previousStateDurationText ""}}
+{{> DetailBoxField title="Duration in Previous State:" plainText=previousStateDurationText }}
+{{/ifNotCond}}
+{{> DetailBoxField title="State changed at:" text=stateChangedAt }}
+{{> DetailBoxField title="Severity:" plainText=alertSeverity color=alertSeverityColor textColor=alertSeverityTextColor }}
+{{> DetailBoxField title="Alert Title:" plainText=alertTitle }}
+{{> DetailBoxField title="Description:" blockText=alertDescription }}
+{{> DetailBoxEnd this }}
+
+
+{{> InfoBlock info="You can view this alert by clicking on the button below - "}}
+
+{{> ButtonBlock buttonUrl=alertViewLink buttonText="View on Dashboard"}}
+
+{{> LinkBlock linkUrl=alertViewLink linkLabel="You can also copy and paste this link:"}}
+
+{{> OwnerInfo this }}
+{{> UnsubscribeOwnerEmail this }}
+
+{{> Footer this }}
+
+{{> End this}}

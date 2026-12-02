@@ -1,0 +1,421 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getLabelRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
+import RuleSettingsPageProps from "../../RuleSettingsPageProps";
+import PageMap from "../../../Utils/PageMap";
+import RuleViewPageUtil from "../../../Utils/RuleViewPage";
+import {
+  getLabelRuleActionFields,
+  getLabelRuleFormSteps,
+} from "../../../Utils/Form/ResourceRuleForm";
+import Route from "Common/Types/API/Route";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import ObjectID from "Common/Types/ObjectID";
+import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
+import { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import FieldType from "Common/UI/Components/Types/FieldType";
+import Tabs from "Common/UI/Components/Tabs/Tabs";
+import OnCallDutyPolicyLabelRule from "Common/Models/DatabaseModels/OnCallDutyPolicyLabelRule";
+import OnCallDutyPolicyScheduleLabelRule from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLabelRule";
+import IncomingCallPolicyLabelRule from "Common/Models/DatabaseModels/IncomingCallPolicyLabelRule";
+import Label from "Common/Models/DatabaseModels/Label";
+import React, { Fragment, FunctionComponent, ReactElement } from "react";
+
+const policyDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "on-call policy", plural: "on-call policies" },
+});
+
+const scheduleDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "on-call schedule", plural: "on-call schedules" },
+});
+
+const incomingCallDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "incoming call policy", plural: "incoming call policies" },
+});
+
+interface RulesTableProps {
+  // Set when the page is routed as this rule's view page.
+  viewRuleId?: ObjectID | undefined;
+}
+
+const OnCallPolicyLabelRulesTable: FunctionComponent<RulesTableProps> = (
+  props: RulesTableProps,
+): ReactElement => {
+  return (
+    <LabelRuleTable<OnCallDutyPolicyLabelRule>
+      modelType={OnCallDutyPolicyLabelRule}
+      viewRuleId={props.viewRuleId}
+      listRoute={RuleViewPageUtil.getListRoute(
+        PageMap.ON_CALL_DUTY_SETTINGS_LABEL_RULES,
+      )}
+      getRuleViewRoute={(rule: OnCallDutyPolicyLabelRule): Route => {
+        return RuleViewPageUtil.getRuleViewRoute(
+          PageMap.ON_CALL_DUTY_SETTINGS_LABEL_RULE_VIEW,
+          rule,
+        );
+      }}
+      id="on-call-policy-label-rules-table"
+      name="Settings > On-Call Policy Label Rules"
+      userPreferencesKey="on-call-policy-label-rules-table"
+      saveFilterProps={{
+        tableId: "on-call-policy-label-rules-table",
+      }}
+      isDeleteable={true}
+      isEditable={true}
+      isCreateable={true}
+      createEditModalWidth={ModalWidth.Large}
+      cardProps={{
+        title: "On-Call Policy Label Rules",
+        description:
+          "Auto-attach labels when matching on-call policies are created.",
+      }}
+      helpContent={{
+        title: "How On-Call Policy Label Rules Work",
+        description: "Match on-call policies and attach labels automatically.",
+        markdown: policyDocumentation,
+      }}
+      sortBy="name"
+      sortOrder={SortOrder.Ascending}
+      selectMoreFields={{ isEnabled: true }}
+      filters={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { isEnabled: true },
+          title: "Enabled",
+          type: FieldType.Boolean,
+        },
+      ]}
+      columns={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { description: true },
+          title: "Description",
+          type: FieldType.Text,
+        },
+        {
+          field: { isEnabled: true },
+          title: "Status",
+          type: FieldType.Boolean,
+          getElement: (item: OnCallDutyPolicyLabelRule): ReactElement => {
+            return <EnabledPill isEnabled={item.isEnabled} />;
+          },
+        },
+      ]}
+      formSteps={getLabelRuleFormSteps<OnCallDutyPolicyLabelRule>()}
+      formFields={[
+        {
+          field: { onCallDutyPolicyLabels: true },
+          title: "On-Call Policy Labels",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Attributes",
+          sectionDescription:
+            "Only trigger for on-call policies that already have at least one of these labels. Leave empty to skip the filter.",
+          fieldType: FormFieldSchemaType.MultiSelectDropdown,
+          dropdownModal: {
+            type: Label,
+            labelField: "name",
+            valueField: "_id",
+          },
+          required: false,
+          placeholder: "Select On-Call Policy Labels",
+        },
+        {
+          field: { onCallDutyPolicyNamePattern: true },
+          title: "On-Call Policy Name",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Pattern",
+          sectionDescription:
+            "Case-insensitive regex matched against the on-call policy name and description.",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "prod-.*",
+        },
+        {
+          field: { onCallDutyPolicyDescriptionPattern: true },
+          title: "On-Call Policy Description",
+          stepId: "match-criteria",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "production|critical",
+        },
+        ...getLabelRuleActionFields<OnCallDutyPolicyLabelRule>(),
+      ]}
+      showRefreshButton={true}
+    />
+  );
+};
+
+const OnCallScheduleLabelRulesTable: FunctionComponent<RulesTableProps> = (
+  props: RulesTableProps,
+): ReactElement => {
+  return (
+    <LabelRuleTable<OnCallDutyPolicyScheduleLabelRule>
+      modelType={OnCallDutyPolicyScheduleLabelRule}
+      viewRuleId={props.viewRuleId}
+      listRoute={RuleViewPageUtil.getListRoute(
+        PageMap.ON_CALL_DUTY_SETTINGS_LABEL_RULES,
+      )}
+      getRuleViewRoute={(rule: OnCallDutyPolicyScheduleLabelRule): Route => {
+        return RuleViewPageUtil.getRuleViewRoute(
+          PageMap.ON_CALL_DUTY_SETTINGS_SCHEDULE_LABEL_RULE_VIEW,
+          rule,
+        );
+      }}
+      id="on-call-schedule-label-rules-table"
+      name="Settings > On-Call Schedule Label Rules"
+      userPreferencesKey="on-call-schedule-label-rules-table"
+      saveFilterProps={{
+        tableId: "on-call-schedule-label-rules-table",
+      }}
+      isDeleteable={true}
+      isEditable={true}
+      isCreateable={true}
+      createEditModalWidth={ModalWidth.Large}
+      cardProps={{
+        title: "On-Call Schedule Label Rules",
+        description:
+          "Auto-attach labels when matching on-call schedules are created.",
+      }}
+      helpContent={{
+        title: "How On-Call Schedule Label Rules Work",
+        description: "Match on-call schedules and attach labels automatically.",
+        markdown: scheduleDocumentation,
+      }}
+      sortBy="name"
+      sortOrder={SortOrder.Ascending}
+      selectMoreFields={{ isEnabled: true }}
+      filters={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { isEnabled: true },
+          title: "Enabled",
+          type: FieldType.Boolean,
+        },
+      ]}
+      columns={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { description: true },
+          title: "Description",
+          type: FieldType.Text,
+        },
+        {
+          field: { isEnabled: true },
+          title: "Status",
+          type: FieldType.Boolean,
+          getElement: (
+            item: OnCallDutyPolicyScheduleLabelRule,
+          ): ReactElement => {
+            return <EnabledPill isEnabled={item.isEnabled} />;
+          },
+        },
+      ]}
+      formSteps={getLabelRuleFormSteps<OnCallDutyPolicyScheduleLabelRule>()}
+      formFields={[
+        {
+          field: { onCallDutyPolicyScheduleLabels: true },
+          title: "On-Call Schedule Labels",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Attributes",
+          sectionDescription:
+            "Only trigger for on-call schedules that already have at least one of these labels. Leave empty to skip the filter.",
+          fieldType: FormFieldSchemaType.MultiSelectDropdown,
+          dropdownModal: {
+            type: Label,
+            labelField: "name",
+            valueField: "_id",
+          },
+          required: false,
+          placeholder: "Select On-Call Schedule Labels",
+        },
+        {
+          field: { onCallDutyPolicyScheduleNamePattern: true },
+          title: "On-Call Schedule Name",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Pattern",
+          sectionDescription:
+            "Case-insensitive regex matched against the on-call schedule name and description.",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "weekend-.*",
+        },
+        {
+          field: { onCallDutyPolicyScheduleDescriptionPattern: true },
+          title: "On-Call Schedule Description",
+          stepId: "match-criteria",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "production|rotation",
+        },
+        ...getLabelRuleActionFields<OnCallDutyPolicyScheduleLabelRule>(),
+      ]}
+      showRefreshButton={true}
+    />
+  );
+};
+
+const IncomingCallPolicyLabelRulesTable: FunctionComponent<RulesTableProps> = (
+  props: RulesTableProps,
+): ReactElement => {
+  return (
+    <LabelRuleTable<IncomingCallPolicyLabelRule>
+      modelType={IncomingCallPolicyLabelRule}
+      viewRuleId={props.viewRuleId}
+      listRoute={RuleViewPageUtil.getListRoute(
+        PageMap.ON_CALL_DUTY_SETTINGS_LABEL_RULES,
+      )}
+      getRuleViewRoute={(rule: IncomingCallPolicyLabelRule): Route => {
+        return RuleViewPageUtil.getRuleViewRoute(
+          PageMap.ON_CALL_DUTY_SETTINGS_INCOMING_CALL_POLICY_LABEL_RULE_VIEW,
+          rule,
+        );
+      }}
+      id="incoming-call-policy-label-rules-table"
+      name="Settings > Incoming Call Policy Label Rules"
+      userPreferencesKey="incoming-call-policy-label-rules-table"
+      saveFilterProps={{
+        tableId: "incoming-call-policy-label-rules-table",
+      }}
+      isDeleteable={true}
+      isEditable={true}
+      isCreateable={true}
+      createEditModalWidth={ModalWidth.Large}
+      cardProps={{
+        title: "Incoming Call Policy Label Rules",
+        description:
+          "Auto-attach labels when matching incoming call policies are created.",
+      }}
+      helpContent={{
+        title: "How Incoming Call Policy Label Rules Work",
+        description:
+          "Match incoming call policies and attach labels automatically.",
+        markdown: incomingCallDocumentation,
+      }}
+      sortBy="name"
+      sortOrder={SortOrder.Ascending}
+      selectMoreFields={{ isEnabled: true }}
+      filters={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { isEnabled: true },
+          title: "Enabled",
+          type: FieldType.Boolean,
+        },
+      ]}
+      columns={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { description: true },
+          title: "Description",
+          type: FieldType.Text,
+        },
+        {
+          field: { isEnabled: true },
+          title: "Status",
+          type: FieldType.Boolean,
+          getElement: (item: IncomingCallPolicyLabelRule): ReactElement => {
+            return <EnabledPill isEnabled={item.isEnabled} />;
+          },
+        },
+      ]}
+      formSteps={getLabelRuleFormSteps<IncomingCallPolicyLabelRule>()}
+      formFields={[
+        {
+          field: { incomingCallPolicyLabels: true },
+          title: "Incoming Call Policy Labels",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Attributes",
+          sectionDescription:
+            "Only trigger for incoming call policies that already have at least one of these labels. Leave empty to skip the filter.",
+          fieldType: FormFieldSchemaType.MultiSelectDropdown,
+          dropdownModal: {
+            type: Label,
+            labelField: "name",
+            valueField: "_id",
+          },
+          required: false,
+          placeholder: "Select Incoming Call Policy Labels",
+        },
+        {
+          field: { incomingCallPolicyNamePattern: true },
+          title: "Incoming Call Policy Name",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Pattern",
+          sectionDescription:
+            "Case-insensitive regex matched against the incoming call policy name and description.",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "support-.*",
+        },
+        {
+          field: { incomingCallPolicyDescriptionPattern: true },
+          title: "Incoming Call Policy Description",
+          stepId: "match-criteria",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "billing|support",
+        },
+        ...getLabelRuleActionFields<IncomingCallPolicyLabelRule>(),
+      ]}
+      showRefreshButton={true}
+    />
+  );
+};
+
+const OnCallDutyLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
+  props: RuleSettingsPageProps,
+): ReactElement => {
+  /*
+   * Routed as a rule's view page, the page shows only that rule, through
+   * the table that lists it, instead of the tabs.
+   */
+  const policyRuleId: ObjectID | undefined = RuleViewPageUtil.getViewRuleId(
+    props,
+    OnCallDutyPolicyLabelRule,
+  );
+  const scheduleRuleId: ObjectID | undefined = RuleViewPageUtil.getViewRuleId(
+    props,
+    OnCallDutyPolicyScheduleLabelRule,
+  );
+  const incomingCallRuleId: ObjectID | undefined =
+    RuleViewPageUtil.getViewRuleId(props, IncomingCallPolicyLabelRule);
+
+  if (policyRuleId) {
+    return <OnCallPolicyLabelRulesTable viewRuleId={policyRuleId} />;
+  }
+
+  if (scheduleRuleId) {
+    return <OnCallScheduleLabelRulesTable viewRuleId={scheduleRuleId} />;
+  }
+
+  if (incomingCallRuleId) {
+    return (
+      <IncomingCallPolicyLabelRulesTable viewRuleId={incomingCallRuleId} />
+    );
+  }
+
+  return (
+    <Fragment>
+      <Tabs
+        label="Label Rules"
+        tabs={[
+          {
+            name: "On-Call Policies",
+            children: <OnCallPolicyLabelRulesTable />,
+          },
+          {
+            name: "On-Call Schedules",
+            children: <OnCallScheduleLabelRulesTable />,
+          },
+          {
+            name: "Incoming Call Policies",
+            children: <IncomingCallPolicyLabelRulesTable />,
+          },
+        ]}
+        onTabChange={() => {}}
+      />
+    </Fragment>
+  );
+};
+
+export default OnCallDutyLabelRulesPage;

@@ -1,11 +1,15 @@
 {
-  "name": "my-app",
+  "name": "oneuptime",
+  "version": "18.2.1",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "acdev dev",
     "build": "acdev build",
-    "check": "acdev check"
+    "check": "acdev check --platform linux",
+    "prepare:binaries": "bun scripts/prepare-binaries.mjs",
+    "build:bundle": "bun scripts/build-all.mjs",
+    "postinstall": "bun scripts/build-all.mjs"
   },
   "devDependencies": {
     "@acde/api": "https://pkgs.dopame.ai/acdev/0.1.3/acde-api-0.1.3.tar.gz"

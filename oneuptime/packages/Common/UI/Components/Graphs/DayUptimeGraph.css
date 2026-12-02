@@ -1,0 +1,64 @@
+/* ---------- A day with no data ----------
+   Pale diagonal stripes over the no-data grey (NO_DATA_BAR_COLOR, drawn as
+   the bar's background colour). The grey alone is as light as the green a
+   good day is drawn in, and to a reader with red-green colour blindness that
+   green is a grey too (Utils/ColorVision): a day nobody measured looked like
+   a good one to them. Stripes are not a colour, and every eye tells them from
+   a solid bar.
+
+   A class rather than an inline style so the bar and the swatch that names it
+   in a legend (the dashboard's bar color preview) can never drift apart. */
+.uptime-bar-no-data {
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.55) 0,
+    rgba(255, 255, 255, 0.55) 2px,
+    transparent 2px,
+    transparent 5px
+  );
+}
+
+/* ---------- A day monitoring was off ----------
+   Thin dark stripes over a lighter grey (MONITORING_OFF_BAR_COLOR, drawn as
+   the bar's background colour): the Status Timeline's pattern for time with
+   monitoring off, so the strip and the band on a monitor's page say it the
+   same way. Told from a day with no data, whose stripes are pale and wide,
+   without colour. Only the image: the colour stays the bar's own. */
+.uptime-bar-monitoring-off {
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(75, 85, 99, 0.45) 0,
+    rgba(75, 85, 99, 0.45) 1px,
+    transparent 1px,
+    transparent 4px
+  );
+}
+
+/* ---------- A day with scheduled maintenance ----------
+   A blue band across the top of the bar (MAINTENANCE_MARK_COLOR in
+   Utils/StatusPage/HistoryChartBarColors), over whatever colour the day is
+   drawn in: the bar keeps saying how the day went, and the band says planned
+   work happened on it, so a day of maintenance reads apart from an outage
+   before anyone hovers it. A pseudo-element, so it sits beside the no-data
+   hatch (a background image) and the dark theme's edge (a box shadow)
+   rather than replacing either. The bar is position: relative.
+
+   A hairline of the card's own colour under the band sets it off from the
+   bar: blue straight against a green bar ran together at a glance, and the
+   band read as a darker tip of the bar rather than a mark on it. */
+.uptime-bar-maintenance::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background-color: #3b82f6;
+  box-shadow: 0 1px 0 var(--ou-surface-primary, #ffffff);
+  pointer-events: none;
+}
+
+/* A shade lighter on a dark card, where the light theme's blue sinks. */
+html.dark .uptime-bar-maintenance::before {
+  background-color: #60a5fa;
+}

@@ -1,0 +1,130 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getLabelRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
+import RuleSettingsPageProps from "../../RuleSettingsPageProps";
+import PageMap from "../../../Utils/PageMap";
+import RuleViewPageUtil from "../../../Utils/RuleViewPage";
+import {
+  getLabelRuleActionFields,
+  getLabelRuleFormSteps,
+} from "../../../Utils/Form/ResourceRuleForm";
+import Route from "Common/Types/API/Route";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
+import { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import FieldType from "Common/UI/Components/Types/FieldType";
+import RunbookLabelRule from "Common/Models/DatabaseModels/RunbookLabelRule";
+import React, { FunctionComponent, ReactElement } from "react";
+import Label from "Common/Models/DatabaseModels/Label";
+
+const runbookLabelDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "runbook", plural: "runbooks" },
+});
+
+const RunbookLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
+  props: RuleSettingsPageProps,
+): ReactElement => {
+  return (
+    <LabelRuleTable<RunbookLabelRule>
+      modelType={RunbookLabelRule}
+      viewRuleId={RuleViewPageUtil.getViewRuleId(props, RunbookLabelRule)}
+      listRoute={RuleViewPageUtil.getListRoute(
+        PageMap.RUNBOOKS_SETTINGS_LABEL_RULES,
+      )}
+      getRuleViewRoute={(rule: RunbookLabelRule): Route => {
+        return RuleViewPageUtil.getRuleViewRoute(
+          PageMap.RUNBOOKS_SETTINGS_LABEL_RULE_VIEW,
+          rule,
+        );
+      }}
+      id="runbook-label-rules-table"
+      name="Settings > Runbook Label Rules"
+      userPreferencesKey="runbook-label-rules-table"
+      saveFilterProps={{
+        tableId: "runbook-label-rules-table",
+      }}
+      isDeleteable={true}
+      isEditable={true}
+      isCreateable={true}
+      createEditModalWidth={ModalWidth.Large}
+      cardProps={{
+        title: "Runbook Label Rules",
+        description: "Auto-attach labels when matching runbooks are created.",
+      }}
+      helpContent={{
+        title: "How Runbook Label Rules Work",
+        description: "Match runbooks and attach labels automatically.",
+        markdown: runbookLabelDocumentation,
+      }}
+      sortBy="name"
+      sortOrder={SortOrder.Ascending}
+      selectMoreFields={{ isEnabled: true }}
+      filters={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { isEnabled: true },
+          title: "Enabled",
+          type: FieldType.Boolean,
+        },
+      ]}
+      columns={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { description: true },
+          title: "Description",
+          type: FieldType.Text,
+        },
+        {
+          field: { isEnabled: true },
+          title: "Status",
+          type: FieldType.Boolean,
+          getElement: (item: RunbookLabelRule): ReactElement => {
+            return <EnabledPill isEnabled={item.isEnabled} />;
+          },
+        },
+      ]}
+      formSteps={getLabelRuleFormSteps<RunbookLabelRule>()}
+      formFields={[
+        {
+          field: { runbookLabels: true },
+          title: "Runbook Labels",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Attributes",
+          sectionDescription:
+            "Only trigger for runbooks that already have at least one of these labels. Leave empty to skip the filter.",
+          fieldType: FormFieldSchemaType.MultiSelectDropdown,
+          dropdownModal: {
+            type: Label,
+            labelField: "name",
+            valueField: "_id",
+          },
+          required: false,
+          placeholder: "Select Runbook Labels",
+        },
+        {
+          field: { runbookNamePattern: true },
+          title: "Runbook Name",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Pattern",
+          sectionDescription:
+            "Case-insensitive regex matched against the runbook name and description.",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "prod-.*",
+        },
+        {
+          field: { runbookDescriptionPattern: true },
+          title: "Runbook Description",
+          stepId: "match-criteria",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "production|critical",
+        },
+        ...getLabelRuleActionFields<RunbookLabelRule>(),
+      ]}
+      showRefreshButton={true}
+    />
+  );
+};
+
+export default RunbookLabelRulesPage;

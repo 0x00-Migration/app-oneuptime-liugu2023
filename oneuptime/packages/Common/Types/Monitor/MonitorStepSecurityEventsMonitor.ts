@@ -1,0 +1,125 @@
+import SecurityEvent from "../../Models/AnalyticsModels/SecurityEvent";
+import Includes from "../BaseDatabase/Includes";
+import Query from "../BaseDatabase/Query";
+import Search from "../BaseDatabase/Search";
+import TelemetryCheckWindow from "./TelemetryCheckWindow";
+import Dictionary from "../Dictionary";
+import { JSONObject } from "../JSON";
+import ObjectID from "../ObjectID";
+import OcsfSeverity from "../SecurityEvent/OcsfSeverity";
+import {
+  SecurityWatchlistFilter,
+  applySecurityWatchlistFiltersToQuery,
+  readSecurityWatchlistFilters,
+  toSecurityWatchlistFiltersJSON,
+} from "../SecurityEvent/SecurityWatchlistFilter";
+
+export default interface MonitorStepSecurityEventsMonitor {
+  attributes: Dictionary<string | number | boolean>;
+  messageContains: string;
+  severityNames: Array<OcsfSeverity>;
+  classNames: Array<string>;
+  telemetryServiceIds: Array<ObjectID>;
+  lastXSecondsOfEvents: number;
+  /*
+   * Only the events whose field is - or is not - on one of the project's
+   * watchlists, read as a detection rule reads them
+   * (Types/SecurityEvent/SecurityWatchlistFilter). Left out by monitors
+   * saved before watchlists could be read: none.
+   */
+  watchlistFilters?: Array<SecurityWatchlistFilter> | undefined;
+}
+
+export class MonitorStepSecurityEventsMonitorUtil {
+  /*
+   * `evaluateUntil` ends the window earlier than now: a telemetry check
+   * judges only data OneUptime has finished reading while its ingest queue
+   * is behind (ReceivingCoverage.planTelemetryEvaluation, issue #2825).
+   */
+  public static toQuery(
+    monitorStep: MonitorStepSecurityEventsMonitor,
+    evaluateUntil?: Date | undefined,
+  ): Query<SecurityEvent> {
+    const query: Query<SecurityEvent> = {};
+
+    if (
+      monitorStep.telemetryServiceIds &&
+      monitorStep.telemetryServiceIds.length > 0
+    ) {
+      query.primaryEntityId = new Includes(monitorStep.telemetryServiceIds);
+    }
+
+    if (
+      monitorStep.attributes &&
+      Object.keys(monitorStep.attributes).length > 0
+    ) {
+      query.attributes = monitorStep.attributes;
+    }
+
+    if (monitorStep.severityNames && monitorStep.severityNames.length > 0) {
+      query.severityName = new Includes(monitorStep.severityNames);
+    }
+
+    if (monitorStep.classNames && monitorStep.classNames.length > 0) {
+      query.className = new Includes(monitorStep.classNames);
+    }
+
+    if (monitorStep.messageContains) {
+      query.message = new Search(monitorStep.messageContains);
+    }
+
+    // Its start and not its end, as every check's window (TelemetryCheckWindow).
+    if (monitorStep.lastXSecondsOfEvents) {
+      query.time = TelemetryCheckWindow.ofSeconds(
+        monitorStep.lastXSecondsOfEvents,
+        evaluateUntil,
+      );
+    }
+
+    return applySecurityWatchlistFiltersToQuery(
+      query,
+      monitorStep.watchlistFilters,
+    );
+  }
+
+  public static getDefault(): MonitorStepSecurityEventsMonitor {
+    return {
+      attributes: {},
+      messageContains: "",
+      severityNames: [],
+      classNames: [],
+      telemetryServiceIds: [],
+      lastXSecondsOfEvents: 60,
+      watchlistFilters: [],
+    };
+  }
+
+  public static fromJSON(json: JSONObject): MonitorStepSecurityEventsMonitor {
+    return {
+      attributes:
+        (json["attributes"] as Dictionary<string | number | boolean>) || {},
+      messageContains: (json["messageContains"] as string) || "",
+      severityNames: (json["severityNames"] as Array<OcsfSeverity>) || [],
+      classNames: (json["classNames"] as Array<string>) || [],
+      telemetryServiceIds: ObjectID.fromJSONArray(
+        (json["telemetryServiceIds"] as Array<JSONObject>) || [],
+      ),
+      lastXSecondsOfEvents: (json["lastXSecondsOfEvents"] as number) || 60,
+      watchlistFilters: readSecurityWatchlistFilters(json["watchlistFilters"]),
+    };
+  }
+
+  public static toJSON(monitor: MonitorStepSecurityEventsMonitor): JSONObject {
+    return {
+      attributes: monitor.attributes,
+      messageContains: monitor.messageContains,
+      severityNames: monitor.severityNames,
+      classNames: monitor.classNames,
+      telemetryServiceIds: ObjectID.toJSONArray(monitor.telemetryServiceIds),
+      lastXSecondsOfEvents: monitor.lastXSecondsOfEvents,
+      watchlistFilters: toSecurityWatchlistFiltersJSON(
+        monitor.watchlistFilters,
+      ),
+    };
+  }
+}

@@ -1,0 +1,582 @@
+import PageComponentProps from "../../PageComponentProps";
+import ObjectID from "Common/Types/ObjectID";
+import Navigation from "Common/UI/Utils/Navigation";
+import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import VMwareResourceModel from "Common/Models/DatabaseModels/VMwareResource";
+import Card from "Common/UI/Components/Card/Card";
+import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
+import AggregationType from "Common/Types/BaseDatabase/AggregationType";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useEffect,
+  useState,
+} from "react";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import API from "Common/UI/Utils/API/API";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
+import Tabs from "Common/UI/Components/Tabs/Tabs";
+import { Tab } from "Common/UI/Components/Tabs/Tab";
+import ResourceMetricsTab from "../../../Components/Infrastructure/ResourceMetricsTab";
+import {
+  VMwareResourceKind,
+  externalIdFromRouteParam,
+  fetchVMwareInventoryRow,
+  fetchVMwareInventoryRows,
+  formatBytesForChart,
+  displayNameForResource,
+  identityAttributesForResource,
+} from "../Utils/VMwareResourceUtils";
+import Route from "Common/Types/API/Route";
+import OneUptimeDate from "Common/Types/Date";
+import ValueFormatter from "Common/Utils/ValueFormatter";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import VMwarePartHero from "../../../Components/VMware/Part/VMwarePartHero";
+import VMwareVirtualMachineOverview from "../../../Components/VMware/Part/VMwareVirtualMachineOverview";
+import VMwarePartReadError from "../../../Components/VMware/Part/VMwarePartReadError";
+import {
+  VMwarePartRoutes,
+  getVMwarePartRoutes,
+} from "../../../Components/VMware/Part/VMwarePartRoutes";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
+import { getVMwarePartAttention } from "../Utils/VMwarePartAttention";
+import { useVMwareHealthRuleBook } from "../Utils/VMwareHealthRulesStore";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
+
+const MIB: number = 1024 * 1024;
+const KIB: number = 1024;
+
+const VMwareVCenterVirtualMachineDetail: FunctionComponent<
+  PageComponentProps
+> = (): ReactElement => {
+  const translator: Translator = useTranslator();
+  const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
+  // The charts draw their titles and legends as given: hand them the reader's words.
+  const tx: (text: string) => string = (text: string): string => {
+    return translator.translateText(text) || text;
+  };
+  /*
+   * Route shape: .../vmware/:modelId/virtual-machines/:subModelId —
+   * subModelId is the percent-encoded inventory externalId
+   * ("vm/<instance-uuid>"), not a DB id.
+   */
+  const modelId: ObjectID = Navigation.getLastParamAsObjectID(2);
+  const externalId: string = externalIdFromRouteParam(
+    Navigation.getLastParamAsString(),
+  );
+
+  const [vcenter, setVCenter] = useState<VMwareVCenter | null>(null);
+  const [row, setRow] = useState<VMwareResourceModel | null>(null);
+  /*
+   * The host the VM runs on and its cluster, for the hero's links: their
+   * rows carry the inventory ids their pages are found by. The host's row
+   * and its datacenter's also say whether vCenter can reach the host - on
+   * one it cannot, the VM is Disconnected.
+   */
+  const [hostRow, setHostRow] = useState<VMwareResourceModel | null>(null);
+  const [datacenterRows, setDatacenterRows] = useState<
+    Array<VMwareResourceModel>
+  >([]);
+  const [clusterRow, setClusterRow] = useState<VMwareResourceModel | null>(
+    null,
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoadingRow, setIsLoadingRow] = useState<boolean>(true);
+  const [error, setError] = useState<string>("");
+  // Why the VM's own row could not be read: said in its Overview, with Try again.
+  const [rowError, setRowError] = useState<string>("");
+
+  /*
+   * The VM's row, and where it runs - its host and cluster, for the hero's
+   * links, and the host's and datacenters' rows, which say whether vCenter
+   * can reach its host (on one it cannot, the VM is Disconnected).
+   */
+  const fetchRow: PromiseVoidFunction = async (): Promise<void> => {
+    try {
+      const inventoryRow: VMwareResourceModel | null =
+        await fetchVMwareInventoryRow({
+          vmwareVCenterId: modelId,
+          kind: VMwareResourceKind.VirtualMachine,
+          externalId: externalId,
+        });
+
+      let hosts: Array<VMwareResourceModel> = [];
+      let clusters: Array<VMwareResourceModel> = [];
+      let datacenters: Array<VMwareResourceModel> = [];
+      if (inventoryRow?.hostName) {
+        [hosts, clusters, datacenters] = await Promise.all([
+          fetchVMwareInventoryRows({
+            vmwareVCenterId: modelId,
+            kind: VMwareResourceKind.Host,
+            hostName: inventoryRow.hostName,
+            datacenterName: inventoryRow.datacenterName || undefined,
+          }),
+          inventoryRow.clusterName
+            ? fetchVMwareInventoryRows({
+                vmwareVCenterId: modelId,
+                kind: VMwareResourceKind.Cluster,
+                clusterName: inventoryRow.clusterName,
+                datacenterName: inventoryRow.datacenterName || undefined,
+              })
+            : Promise.resolve([]),
+          fetchVMwareInventoryRows({
+            vmwareVCenterId: modelId,
+            kind: VMwareResourceKind.Datacenter,
+          }),
+        ]);
+      }
+      setRow(inventoryRow);
+      setHostRow(hosts[0] || null);
+      setClusterRow(clusters[0] || null);
+      setDatacenterRows(datacenters);
+      setRowError("");
+    } catch (err) {
+      setRowError(API.getFriendlyMessage(err));
+    }
+    setIsLoadingRow(false);
+  };
+
+  // Try again after a failed read: the loader while it reads again.
+  const retryRow: () => void = (): void => {
+    setIsLoadingRow(true);
+    fetchRow().catch((err: Error) => {
+      setRowError(API.getFriendlyMessage(err));
+      setIsLoadingRow(false);
+    });
+  };
+
+  const fetchData: PromiseVoidFunction = async (): Promise<void> => {
+    setIsLoading(true);
+    try {
+      const item: VMwareVCenter | null = await ModelAPI.getItem({
+        modelType: VMwareVCenter,
+        id: modelId,
+        select: {
+          name: true,
+        },
+      });
+      setVCenter(item);
+    } catch (err) {
+      setError(API.getFriendlyMessage(err));
+    }
+    setIsLoading(false);
+
+    await fetchRow();
+  };
+
+  useEffect(() => {
+    fetchData().catch((err: Error) => {
+      setError(API.getFriendlyMessage(err));
+    });
+  }, []);
+
+  if (isLoading) {
+    return <PageSkeleton />;
+  }
+
+  if (error) {
+    return <ErrorMessage message={error} />;
+  }
+
+  if (!vcenter?.name) {
+    return <ErrorMessage message="vCenter not found." />;
+  }
+
+  const vcenterName: string = vcenter.name;
+  const vmName: string = row
+    ? displayNameForResource(row)
+    : externalId.substring(externalId.lastIndexOf("/") + 1);
+  const isTemplate: boolean = row?.isTemplate === true;
+
+  /*
+   * Charts filter on the VM's RESOURCE identity: resource.vcenter.vm.id
+   * (the instance UUID — stable across renames and vMotion) or, for a
+   * template, resource.vcenter.vm_template.id. Before the inventory row
+   * lands, fall back to the id parsed from the externalId ("vm/<uuid>").
+   */
+  const idAttributes: Record<string, string> = row
+    ? identityAttributesForResource(vcenterName, row)
+    : {
+        "resource.vmware.vcenter.name": vcenterName,
+        "resource.vcenter.vm.id": externalId.replace(/^vm\//, ""),
+      };
+
+  const cpuQuery: MetricQueryConfigData = {
+    metricAliasData: {
+      metricVariable: "vm_cpu",
+      title: tx("CPU Utilization"),
+      description: translator.translateTemplate(
+        "CPU in use by this virtual machine, as a percentage of its configured vCPUs. Reported only while it is powered on.",
+      ),
+      legend: tx("CPU"),
+      legendUnit: "%",
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "vcenter.vm.cpu.utilization",
+        attributes: idAttributes,
+        aggegationType: AggregationType.Avg,
+        aggregateBy: {},
+      },
+      groupBy: {
+        attributes: true,
+      },
+    },
+  };
+
+  const cpuReadinessQuery: MetricQueryConfigData = {
+    metricAliasData: {
+      metricVariable: "vm_cpu_readiness",
+      title: tx("CPU Ready"),
+      description: translator.translateTemplate(
+        "How long this virtual machine was ready to run but waited for a physical CPU, as a share of its time. Above about 10% for a while, its host is short of CPU.",
+      ),
+      legend: tx("CPU Ready"),
+      legendUnit: "%",
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "vcenter.vm.cpu.readiness",
+        attributes: idAttributes,
+        aggegationType: AggregationType.Avg,
+        aggregateBy: {},
+      },
+      groupBy: {
+        attributes: true,
+      },
+    },
+  };
+
+  const memoryQuery: MetricQueryConfigData = {
+    metricAliasData: {
+      metricVariable: "vm_memory",
+      title: tx("Memory Usage"),
+      description: translator.translateTemplate(
+        "Memory in use by this virtual machine.",
+      ),
+      legend: tx("Memory"),
+      legendUnit: "",
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "vcenter.vm.memory.usage",
+        attributes: idAttributes,
+        aggegationType: AggregationType.Avg,
+        aggregateBy: {},
+      },
+      groupBy: {
+        attributes: true,
+      },
+    },
+    transformValue: (value: number): number => {
+      return value * MIB;
+    },
+    yAxisValueFormatter: formatBytesForChart,
+  };
+
+  const balloonedQuery: MetricQueryConfigData = {
+    metricAliasData: {
+      metricVariable: "vm_memory_ballooned",
+      title: tx("Memory Ballooned"),
+      description: translator.translateTemplate(
+        "Memory the host took back from this virtual machine through its balloon driver. Anything above zero means the host is short of memory.",
+      ),
+      legend: tx("Ballooned"),
+      legendUnit: "",
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "vcenter.vm.memory.ballooned",
+        attributes: idAttributes,
+        aggegationType: AggregationType.Max,
+        aggregateBy: {},
+      },
+      groupBy: {
+        attributes: true,
+      },
+    },
+    transformValue: (value: number): number => {
+      return value * MIB;
+    },
+    yAxisValueFormatter: formatBytesForChart,
+  };
+
+  const swappedQuery: MetricQueryConfigData = {
+    metricAliasData: {
+      metricVariable: "vm_memory_swapped",
+      title: tx("Memory Swapped"),
+      description: translator.translateTemplate(
+        "Memory of this virtual machine that the host swapped to disk. Any swapping slows the virtual machine down badly.",
+      ),
+      legend: tx("Swapped"),
+      legendUnit: "",
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "vcenter.vm.memory.swapped",
+        attributes: idAttributes,
+        aggegationType: AggregationType.Max,
+        aggregateBy: {},
+      },
+      groupBy: {
+        attributes: true,
+      },
+    },
+    transformValue: (value: number): number => {
+      return value * MIB;
+    },
+    yAxisValueFormatter: formatBytesForChart,
+  };
+
+  const diskUsageQuery: MetricQueryConfigData = {
+    metricAliasData: {
+      metricVariable: "vm_disk_usage",
+      title: tx("Disk Usage"),
+      description: translator.translateTemplate(
+        "Space this virtual machine uses on its datastores.",
+      ),
+      legend: tx("Used"),
+      legendUnit: "",
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "vcenter.vm.disk.usage",
+        attributes: { ...idAttributes, disk_state: "used" },
+        aggegationType: AggregationType.Avg,
+        aggregateBy: {},
+      },
+      groupBy: {
+        attributes: true,
+      },
+    },
+    yAxisValueFormatter: formatBytesForChart,
+  };
+
+  const diskUtilizationQuery: MetricQueryConfigData = {
+    metricAliasData: {
+      metricVariable: "vm_disk_utilization",
+      title: tx("Disk Utilization"),
+      description: translator.translateTemplate(
+        "How full this virtual machine's disks are, as a percentage.",
+      ),
+      legend: tx("Disk"),
+      legendUnit: "%",
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "vcenter.vm.disk.utilization",
+        attributes: idAttributes,
+        aggegationType: AggregationType.Avg,
+        aggregateBy: {},
+      },
+      groupBy: {
+        attributes: true,
+      },
+    },
+  };
+
+  /*
+   * vm.network.throughput is reported in By/s and vm.disk.throughput in
+   * KiBy/s — both are gauges already (no counter-delta math), split per
+   * `direction` and per vNIC / virtual disk `object` by the group-by.
+   */
+  const networkQuery: MetricQueryConfigData = {
+    metricAliasData: {
+      metricVariable: "vm_network",
+      title: tx("Network Throughput"),
+      description: translator.translateTemplate(
+        "Data received and sent per second, one line per virtual network adapter and direction.",
+      ),
+      legend: tx("Network"),
+      legendUnit: "",
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "vcenter.vm.network.throughput",
+        attributes: idAttributes,
+        aggegationType: AggregationType.Avg,
+        aggregateBy: {},
+      },
+      groupBy: {
+        attributes: true,
+      },
+    },
+    yAxisValueFormatter: (value: number): string => {
+      return ValueFormatter.formatValue(value, "By/s");
+    },
+  };
+
+  const diskThroughputQuery: MetricQueryConfigData = {
+    metricAliasData: {
+      metricVariable: "vm_disk_throughput",
+      title: tx("Disk Throughput"),
+      description: translator.translateTemplate(
+        "Data read and written per second, one line per virtual disk and direction.",
+      ),
+      legend: tx("Disk I/O"),
+      legendUnit: "",
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "vcenter.vm.disk.throughput",
+        attributes: idAttributes,
+        aggegationType: AggregationType.Avg,
+        aggregateBy: {},
+      },
+      groupBy: {
+        attributes: true,
+      },
+    },
+    transformValue: (value: number): number => {
+      return value * KIB;
+    },
+    yAxisValueFormatter: (value: number): string => {
+      return ValueFormatter.formatValue(value, "By/s");
+    },
+  };
+
+  const diskLatencyQuery: MetricQueryConfigData = {
+    metricAliasData: {
+      metricVariable: "vm_disk_latency",
+      title: tx("Disk Latency (max)"),
+      description: translator.translateTemplate(
+        "The slowest request on each of this virtual machine's virtual disks.",
+      ),
+      legend: tx("Latency"),
+      legendUnit: "ms",
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "vcenter.vm.disk.latency.max",
+        attributes: idAttributes,
+        aggegationType: AggregationType.Max,
+        aggregateBy: {},
+      },
+      groupBy: {
+        attributes: true,
+      },
+    },
+  };
+
+  /*
+   * A VM template never runs: the receiver emits only
+   * vcenter.vm.disk.usage for it, so every other chart would be empty.
+   */
+  const metricQueries: Array<MetricQueryConfigData> = isTemplate
+    ? [diskUsageQuery]
+    : [
+        cpuQuery,
+        cpuReadinessQuery,
+        memoryQuery,
+        balloonedQuery,
+        swappedQuery,
+        diskUsageQuery,
+        diskUtilizationQuery,
+        networkQuery,
+        diskThroughputQuery,
+        diskLatencyQuery,
+      ];
+
+  const now: Date = OneUptimeDate.getCurrentDate();
+  const routes: VMwarePartRoutes = getVMwarePartRoutes(modelId);
+  const hostRoute: Route | undefined = hostRow?.externalId
+    ? routes.getPartRoute(VMwareResourceKind.Host, hostRow.externalId)
+    : undefined;
+  const clusterRoute: Route | undefined = clusterRow?.externalId
+    ? routes.getPartRoute(VMwareResourceKind.Cluster, clusterRow.externalId)
+    : undefined;
+  /*
+   * Read once: the Overview's card lists it, the hero's status opens it -
+   * on a host vCenter cannot reach, that host too.
+   */
+  const attention: ResourcePartAttention = getVMwarePartAttention({
+    kind: VMwareResourceKind.VirtualMachine,
+    externalId: externalId,
+    row: row,
+    hosts: hostRow ? [hostRow] : [],
+    datacenters: datacenterRows,
+    now: now,
+    routeFor: routes.getPartRoute,
+    listRouteFor: routes.getListRoute,
+    rules,
+  });
+
+  const tabs: Array<Tab> = [
+    {
+      name: "Overview",
+      children: isLoadingRow ? (
+        <PageSkeleton />
+      ) : rowError ? (
+        <VMwarePartReadError
+          kind={VMwareResourceKind.VirtualMachine}
+          message={rowError}
+          onRetry={retryRow}
+        />
+      ) : (
+        <VMwareVirtualMachineOverview
+          vcenterId={modelId}
+          vcenterName={vcenterName}
+          externalId={externalId}
+          row={row}
+          hostRow={hostRow}
+          datacenters={datacenterRows}
+          attention={attention}
+          routes={routes}
+          hostRoute={hostRoute}
+          now={now}
+        />
+      ),
+    },
+    {
+      name: "Metrics",
+      children: (
+        <Card
+          title={
+            isTemplate
+              ? translator.translateTemplate("Template Metrics: {{vmName}}", {
+                  vmName: vmName,
+                })
+              : translator.translateTemplate("VM Metrics: {{vmName}}", {
+                  vmName: vmName,
+                })
+          }
+          description={
+            isTemplate
+              ? "Disk usage for this VM template over the selected time range. Templates never run, so no CPU, memory or I/O metrics exist for them."
+              : "CPU, CPU ready, memory (incl. ballooning / swapping), disk and network for this virtual machine over the selected time range. CPU and I/O series exist only while the VM is powered on."
+          }
+        >
+          <ResourceMetricsTab queryConfigs={metricQueries} />
+        </Card>
+      ),
+    },
+  ];
+
+  return (
+    <div data-testid="vmware-vm-page">
+      <VMwarePartHero
+        kind={VMwareResourceKind.VirtualMachine}
+        row={row}
+        isRowRead={!isLoadingRow && !rowError}
+        externalId={externalId}
+        datacenters={datacenterRows}
+        hosts={hostRow ? [hostRow] : []}
+        hostRoute={hostRoute}
+        clusterRoute={clusterRoute}
+        now={now}
+        attention={attention}
+      />
+      <Tabs
+        label="Virtual Machine"
+        tabs={tabs}
+        wrap={true}
+        onTabChange={() => {}}
+      />
+    </div>
+  );
+};
+
+export default VMwareVCenterVirtualMachineDetail;

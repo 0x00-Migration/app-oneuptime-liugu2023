@@ -1,0 +1,131 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getLabelRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
+import RuleSettingsPageProps from "../../RuleSettingsPageProps";
+import PageMap from "../../../Utils/PageMap";
+import RuleViewPageUtil from "../../../Utils/RuleViewPage";
+import {
+  getLabelRuleActionFields,
+  getLabelRuleFormSteps,
+} from "../../../Utils/Form/ResourceRuleForm";
+import Route from "Common/Types/API/Route";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
+import { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import FieldType from "Common/UI/Components/Types/FieldType";
+import PodmanHostLabelRule from "Common/Models/DatabaseModels/PodmanHostLabelRule";
+import React, { FunctionComponent, ReactElement } from "react";
+import Label from "Common/Models/DatabaseModels/Label";
+
+const podmanHostLabelDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "Podman host", plural: "Podman hosts" },
+});
+
+const PodmanHostLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
+  props: RuleSettingsPageProps,
+): ReactElement => {
+  return (
+    <LabelRuleTable<PodmanHostLabelRule>
+      modelType={PodmanHostLabelRule}
+      viewRuleId={RuleViewPageUtil.getViewRuleId(props, PodmanHostLabelRule)}
+      listRoute={RuleViewPageUtil.getListRoute(
+        PageMap.PODMAN_SETTINGS_LABEL_RULES,
+      )}
+      getRuleViewRoute={(rule: PodmanHostLabelRule): Route => {
+        return RuleViewPageUtil.getRuleViewRoute(
+          PageMap.PODMAN_SETTINGS_LABEL_RULE_VIEW,
+          rule,
+        );
+      }}
+      id="podmanHost-label-rules-table"
+      name="Settings > Podman Host Label Rules"
+      userPreferencesKey="podmanHost-label-rules-table"
+      saveFilterProps={{
+        tableId: "podman-host-label-rules-table",
+      }}
+      isDeleteable={true}
+      isEditable={true}
+      isCreateable={true}
+      createEditModalWidth={ModalWidth.Large}
+      cardProps={{
+        title: "Podman Host Label Rules",
+        description:
+          "Auto-attach labels when matching Podman hosts are created.",
+      }}
+      helpContent={{
+        title: "How Podman Host Label Rules Work",
+        description: "Match Podman hosts and attach labels automatically.",
+        markdown: podmanHostLabelDocumentation,
+      }}
+      sortBy="name"
+      sortOrder={SortOrder.Ascending}
+      selectMoreFields={{ isEnabled: true }}
+      filters={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { isEnabled: true },
+          title: "Enabled",
+          type: FieldType.Boolean,
+        },
+      ]}
+      columns={[
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { description: true },
+          title: "Description",
+          type: FieldType.Text,
+        },
+        {
+          field: { isEnabled: true },
+          title: "Status",
+          type: FieldType.Boolean,
+          getElement: (item: PodmanHostLabelRule): ReactElement => {
+            return <EnabledPill isEnabled={item.isEnabled} />;
+          },
+        },
+      ]}
+      formSteps={getLabelRuleFormSteps<PodmanHostLabelRule>()}
+      formFields={[
+        {
+          field: { podmanHostLabels: true },
+          title: "Podman Host Labels",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Attributes",
+          sectionDescription:
+            "Only trigger for Podman hosts that already have at least one of these labels. Leave empty to skip the filter.",
+          fieldType: FormFieldSchemaType.MultiSelectDropdown,
+          dropdownModal: {
+            type: Label,
+            labelField: "name",
+            valueField: "_id",
+          },
+          required: false,
+          placeholder: "Select Podman Host Labels",
+        },
+        {
+          field: { podmanHostNamePattern: true },
+          title: "Podman Host Name",
+          stepId: "match-criteria",
+          sectionTitle: "Match by Pattern",
+          sectionDescription:
+            "Case-insensitive regex matched against the Podman host name and description.",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "prod-.*",
+        },
+        {
+          field: { podmanHostDescriptionPattern: true },
+          title: "Podman Host Description",
+          stepId: "match-criteria",
+          fieldType: FormFieldSchemaType.Text,
+          required: false,
+          placeholder: "production|critical",
+        },
+        ...getLabelRuleActionFields<PodmanHostLabelRule>(),
+      ]}
+      showRefreshButton={true}
+    />
+  );
+};
+
+export default PodmanHostLabelRulesPage;
