@@ -1,3 +1,4 @@
+import path from "path";
 import DatabaseConfig from "../DatabaseConfig";
 import NotificationMiddleware from "../Middleware/NotificationMiddleware";
 import UserOnCallLogTimelineService, {
@@ -873,7 +874,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     return Response.render(
       req,
       res,
-      "/usr/src/Common/Server/Views/AcknowledgeUserOnCallNotification.ejs",
+      path.resolve(__dirname, "../Views/AcknowledgeUserOnCallNotification.ejs"),
       {
         title: isObserverPage
           ? `${ON_CALL_OBSERVER_PAGE_ACKNOWLEDGE_LABEL} - ${record.title}`
@@ -1093,7 +1094,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     return Response.render(
       req,
       res,
-      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      path.resolve(__dirname, "../Views/ViewMessage.ejs"),
       {
         title: ON_CALL_LINK_ACKNOWLEDGED_TITLE,
         message: ProductBrandingText.brandText(
@@ -1129,7 +1130,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     return Response.render(
       data.req,
       data.res,
-      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      path.resolve(__dirname, "../Views/ViewMessage.ejs"),
       {
         title: words.title,
         message: ProductBrandingText.brandText(words.message),
@@ -1178,7 +1179,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     return Response.render(
       data.req,
       data.res,
-      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      path.resolve(__dirname, "../Views/ViewMessage.ejs"),
       {
         title: record?.title
           ? `${ON_CALL_PAGE_LINK_EXPIRED_TITLE} - ${record.title}`
@@ -1236,7 +1237,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     return Response.render(
       data.req,
       data.res,
-      "/usr/src/Common/Server/Views/AcknowledgeUserOnCallNotification.ejs",
+      path.resolve(__dirname, "../Views/AcknowledgeUserOnCallNotification.ejs"),
       {
         title: ON_CALL_TEST_PAGE_ACKNOWLEDGE_TITLE,
         message: ON_CALL_TEST_PAGE_ACKNOWLEDGE_MESSAGE,
@@ -1271,7 +1272,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
       return Response.render(
         data.req,
         data.res,
-        "/usr/src/Common/Server/Views/ViewMessage.ejs",
+        path.resolve(__dirname, "../Views/ViewMessage.ejs"),
         {
           title: ON_CALL_TEST_PAGE_NOT_ACKNOWLEDGED_TITLE,
           message: ON_CALL_TEST_PAGE_NOT_ACKNOWLEDGED_MESSAGE,
@@ -1289,7 +1290,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     return Response.render(
       req,
       res,
-      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      path.resolve(__dirname, "../Views/ViewMessage.ejs"),
       {
         title: ON_CALL_TEST_PAGE_ANSWERED_TITLE,
         message: ON_CALL_TEST_PAGE_ANSWERED_MESSAGE,
@@ -1404,7 +1405,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     return Response.render(
       data.req,
       data.res,
-      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      path.resolve(__dirname, "../Views/ViewMessage.ejs"),
       {
         title: record.title ? `${heading} - ${record.title}` : heading,
         message: getOnCallAcknowledgePageAnsweredSentence({
@@ -1534,7 +1535,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     return Response.render(
       data.req,
       data.res,
-      "/usr/src/Common/Server/Views/PassOnUserOnCallNotification.ejs",
+      path.resolve(__dirname, "../Views/PassOnUserOnCallNotification.ejs"),
       {
         title: `${ESCALATE} ${record.labelInSentence}?`,
         message: wording.explanation,
@@ -1603,7 +1604,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     return Response.render(
       data.req,
       data.res,
-      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      path.resolve(__dirname, "../Views/ViewMessage.ejs"),
       {
         title: record.title ? `${heading} - ${record.title}` : heading,
         message: message,

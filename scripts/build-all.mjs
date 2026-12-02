@@ -101,8 +101,9 @@ async function buildOneUptimeRuntime(nodeBin) {
   removeIfExists(stage);
   fs.mkdirSync(stage, { recursive: true });
 
-  console.log("[build] copying pruned OneUptime sources into build stage...");
-  fs.cpSync(ONEUPTIME_SRC, stage, { recursive: true });
+  try {
+    console.log("[build] copying pruned OneUptime sources into build stage...");
+    fs.cpSync(ONEUPTIME_SRC, stage, { recursive: true });
 
   const commonDir = path.join(stage, "packages", "Common");
   const appDir = path.join(stage, "packages", "App");
@@ -307,13 +308,18 @@ async function buildOneUptimeRuntime(nodeBin) {
     "packages/App",
     "packages/Probe",
   ]);
-  fs.mkdirSync(path.dirname(cachedArchive), { recursive: true });
-  fs.copyFileSync(tmpArchive, cachedArchive);
+  if (!process.env.CI) {
+    fs.mkdirSync(path.dirname(cachedArchive), { recursive: true });
+    fs.copyFileSync(tmpArchive, cachedArchive);
+  }
   fs.copyFileSync(tmpArchive, outArchive);
   fs.rmSync(tmpArchive, { force: true });
   console.log(
     `[build] oneuptime runtime packed (${(fs.statSync(outArchive).size / 1048576).toFixed(1)} MB)`,
   );
+  } finally {
+    removeIfExists(stage);
+  }
 }
 
 async function main() {

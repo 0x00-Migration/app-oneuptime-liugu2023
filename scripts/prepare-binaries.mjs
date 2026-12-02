@@ -108,8 +108,13 @@ async function prepareNode() {
     const unpackedDir = path.join(stage, `node-v${VERSIONS.node}-linux-x64`);
     const tmpArchive = `${cacheOut}.tmp`;
     await run("tar", ["-czf", tmpArchive, "-C", unpackedDir, "bin/node"]);
-    fs.renameSync(tmpArchive, cacheOut);
-    fs.copyFileSync(cacheOut, outArchive);
+    if (process.env.CI) {
+      fs.renameSync(tmpArchive, outArchive);
+      fs.rmSync(rawTar, { force: true });
+    } else {
+      fs.renameSync(tmpArchive, cacheOut);
+      fs.copyFileSync(cacheOut, outArchive);
+    }
     console.log(
       `[binaries] node packed (${(fs.statSync(outArchive).size / 1048576).toFixed(1)} MB)`,
     );
@@ -157,8 +162,13 @@ with zipfile.ZipFile(jar_path, "r") as z:
     rawJar,
     tmpOut,
   ]);
-  fs.renameSync(tmpOut, cacheOut);
-  fs.copyFileSync(cacheOut, outArchive);
+  if (process.env.CI) {
+    fs.renameSync(tmpOut, outArchive);
+    fs.rmSync(rawJar, { force: true });
+  } else {
+    fs.renameSync(tmpOut, cacheOut);
+    fs.copyFileSync(cacheOut, outArchive);
+  }
   console.log(
     `[binaries] postgres packed (${(fs.statSync(outArchive).size / 1048576).toFixed(1)} MB)`,
   );
@@ -213,8 +223,13 @@ async function prepareRedis() {
     }
     const tmpArchive = `${cacheOut}.tmp`;
     await run("tar", ["-czf", tmpArchive, "-C", path.join(stage, "out"), "bin"]);
-    fs.renameSync(tmpArchive, cacheOut);
-    fs.copyFileSync(cacheOut, outArchive);
+    if (process.env.CI) {
+      fs.renameSync(tmpArchive, outArchive);
+      fs.rmSync(rawTar, { force: true });
+    } else {
+      fs.renameSync(tmpArchive, cacheOut);
+      fs.copyFileSync(cacheOut, outArchive);
+    }
     console.log(
       `[binaries] redis packed (${(fs.statSync(outArchive).size / 1048576).toFixed(1)} MB)`,
     );
@@ -236,8 +251,12 @@ async function prepareClickHouse() {
   }
 
   // ClickHouse common-static tgz is already a compact gzipped archive containing usr/bin/clickhouse
-  await downloadFile(URLS.clickhouse, cacheOut);
-  fs.copyFileSync(cacheOut, outArchive);
+  if (process.env.CI) {
+    await downloadFile(URLS.clickhouse, outArchive);
+  } else {
+    await downloadFile(URLS.clickhouse, cacheOut);
+    fs.copyFileSync(cacheOut, outArchive);
+  }
   console.log(
     `[binaries] clickhouse packed (${(fs.statSync(outArchive).size / 1048576).toFixed(1)} MB)`,
   );
