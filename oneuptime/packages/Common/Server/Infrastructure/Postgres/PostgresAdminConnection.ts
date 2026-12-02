@@ -75,7 +75,9 @@ export default class PostgresAdminConnection {
   // The app's own server, user and TLS, on `database` (the app's database by default).
   public static getAppTarget(database?: string): PostgresConnectionTarget {
     return {
-      host: DatabaseHost.toString(),
+      host:
+        process.env["DATABASE_UNIX_SOCKET_DIR"]?.trim() ||
+        DatabaseHost.toString(),
       port: DatabasePort.toNumber(),
       user: DatabaseUsername,
       password: DatabasePassword,

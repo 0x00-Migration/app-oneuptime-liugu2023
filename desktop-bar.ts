@@ -1,0 +1,385 @@
+// Client-side desktop navigation bar & built-in tools injected into OneUptime HTML pages.
+// Uses native semantic elements (header, nav, button, input, label, dialog/role="dialog", aria-live)
+// so both human users and Dopame OS AI agents can operate every control by role and name without coordinates.
+
+export const DESKTOP_BAR_JS = `(function () {
+  if (window.__ONEUPTIME_ACDE_BAR_LOADED__) return;
+  window.__ONEUPTIME_ACDE_BAR_LOADED__ = true;
+
+  // Keep same-origin status-page / dashboard links inside the app window (no address bar in ACDE windows).
+  document.addEventListener('click', function (ev) {
+    var target = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (!target) return;
+    var href = target.getAttribute('href');
+    if (!href) return;
+    try {
+      var parsed = new URL(href, window.location.origin);
+      if (parsed.origin === window.location.origin && target.getAttribute('target') === '_blank') {
+        ev.preventDefault();
+        window.location.href = parsed.pathname + parsed.search + parsed.hash;
+      }
+    } catch (_) {}
+  }, true);
+
+  // Enhance unlabeled icon buttons so accessibility tree always exposes readable names.
+  function ensureAccessibleLabels(root) {
+    if (!root || !root.querySelectorAll) return;
+    var buttons = root.querySelectorAll('button, [role="button"]');
+    for (var i = 0; i < buttons.length; i++) {
+      var btn = buttons[i];
+      if (btn.getAttribute('aria-label') || btn.getAttribute('aria-labelledby')) continue;
+      var text = (btn.textContent || '').trim();
+      if (text) continue;
+      var hint = btn.getAttribute('title') || btn.getAttribute('data-testid') || btn.getAttribute('name') || '';
+      if (!hint) {
+        var svgTitle = btn.querySelector('svg title');
+        if (svgTitle && svgTitle.textContent) hint = svgTitle.textContent.trim();
+      }
+      if (hint) btn.setAttribute('aria-label', hint);
+    }
+  }
+
+  function injectBar() {
+    if (document.getElementById('acde-oneuptime-bar')) return;
+
+    var style = document.createElement('style');
+    style.textContent = [
+      'body { padding-top: 40px !important; }',
+      '#acde-oneuptime-bar { position: fixed; top: 0; left: 0; right: 0; height: 40px; z-index: 2147483600; display: flex; align-items: center; gap: 6px; padding: 0 12px; background: #0f172a; color: #f8fafc; border-bottom: 1px solid #334155; font: 13px/1.2 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; box-sizing: border-box; }',
+      '#acde-oneuptime-bar .ou-brand { font-weight: 700; color: #38bdf8; margin-right: 8px; letter-spacing: 0.02em; }',
+      '#acde-oneuptime-bar button, #acde-oneuptime-bar a { appearance: none; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 500; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }',
+      '#acde-oneuptime-bar button:hover, #acde-oneuptime-bar a:hover { background: #334155; color: #ffffff; }',
+      '#acde-oneuptime-bar button:focus-visible, #acde-oneuptime-bar a:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }',
+      '#acde-oneuptime-bar .ou-spacer { flex: 1; }',
+      '#acde-oneuptime-bar .ou-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #14532d; color: #bbf7d0; border: 1px solid #166534; }',
+      '#acde-oneuptime-bar .ou-pill.err { background: #7f1d1d; color: #fecaca; border-color: #991b1b; }',
+      '#acde-oneuptime-modal-backdrop { position: fixed; inset: 0; z-index: 2147483640; background: rgba(2, 6, 23, 0.72); display: none; align-items: center; justify-content: center; padding: 20px; }',
+      '#acde-oneuptime-modal-backdrop.open { display: flex; }',
+      '#acde-oneuptime-modal { width: 100%; max-width: 680px; max-height: 85vh; overflow: auto; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 12px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.5); font: 13px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }',
+      '#acde-oneuptime-modal h2 { margin: 0 0 12px; font-size: 17px; color: #f8fafc; display: flex; align-items: center; justify-content: space-between; }',
+      '#acde-oneuptime-modal label { display: block; font-size: 12px; color: #94a3b8; margin: 10px 0 4px; }',
+      '#acde-oneuptime-modal input, #acde-oneuptime-modal select, #acde-oneuptime-modal textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid #334155; background: #020617; color: #f8fafc; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }',
+      '#acde-oneuptime-modal .ou-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }',
+      '#acde-oneuptime-modal button { border: 1px solid #334155; background: #1e293b; color: #f8fafc; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 500; cursor: pointer; }',
+      '#acde-oneuptime-modal button.primary { background: #0284c7; border-color: #0369a1; }',
+      '#acde-oneuptime-modal button.danger { background: #b91c1c; border-color: #991b1b; }',
+      '#acde-oneuptime-modal button.ok { background: #15803d; border-color: #166534; }',
+      '#acde-oneuptime-modal pre { margin: 12px 0 0; padding: 12px; border-radius: 8px; background: #020617; border: 1px solid #1e293b; color: #cbd5e1; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; }',
+      '#acde-oneuptime-modal .ou-status { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: #1e293b; font-size: 12px; }'
+    ].join('\\n');
+    document.head.appendChild(style);
+
+    var header = document.createElement('header');
+    header.id = 'acde-oneuptime-bar';
+    header.setAttribute('role', 'banner');
+    header.setAttribute('aria-label', 'OneUptime Desktop Navigation');
+    header.innerHTML = [
+      '<span class="ou-brand">OneUptime</span>',
+      '<button type="button" id="ou-btn-back" aria-label="Go Back">Back</button>',
+      '<a href="/dashboard" id="ou-link-dashboard" aria-label="Open Dashboard">Dashboard</a>',
+      '<button type="button" id="ou-btn-open-link" aria-label="Open Internal or Shared Link">Open Link</button>',
+      '<span class="ou-spacer"></span>',
+      '<button type="button" id="ou-btn-test-endpoint" aria-label="Manage Built-in HTTP Test Endpoint">Test Endpoint <span class="ou-pill" id="ou-te-badge">200</span></button>',
+      '<button type="button" id="ou-btn-quick-probe" aria-label="Run Instant HTTP Probe Check">Quick Probe</button>',
+      '<button type="button" id="ou-btn-stack-health" aria-label="Inspect Bundled Services Health">Stack Health</button>',
+      '<button type="button" id="ou-btn-export-report" aria-label="Export Monitor and Incident Report">Export Report</button>'
+    ].join('');
+    document.body.insertBefore(header, document.body.firstChild);
+
+    var backdrop = document.createElement('div');
+    backdrop.id = 'acde-oneuptime-modal-backdrop';
+    backdrop.innerHTML = '<div id="acde-oneuptime-modal" role="dialog" aria-modal="true" aria-labelledby="ou-modal-title"></div>';
+    document.body.appendChild(backdrop);
+
+    var modal = document.getElementById('acde-oneuptime-modal');
+
+    function closeModal() {
+      backdrop.classList.remove('open');
+      modal.innerHTML = '';
+    }
+
+    backdrop.addEventListener('click', function (ev) {
+      if (ev.target === backdrop) closeModal();
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && backdrop.classList.contains('open')) closeModal();
+    });
+
+    function openModal(title, bodyHtml) {
+      modal.innerHTML =
+        '<h2><span id="ou-modal-title">' + title + '</span><button type="button" id="ou-modal-close" aria-label="Close Dialog">Close</button></h2>' +
+        bodyHtml;
+      backdrop.classList.add('open');
+      var closeBtn = document.getElementById('ou-modal-close');
+      if (closeBtn) closeBtn.onclick = closeModal;
+    }
+
+    function escapeHtml(s) {
+      return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+      });
+    }
+
+    async function refreshTestEndpointBadge() {
+      try {
+        var r = await fetch('/__acde/test-endpoint', { cache: 'no-store' });
+        if (!r.ok) return;
+        var d = await r.json();
+        var badge = document.getElementById('ou-te-badge');
+        if (badge) {
+          badge.textContent = String(d.statusCode) + (d.delayMs ? '+' + d.delayMs + 'ms' : '');
+          badge.className = d.statusCode >= 400 ? 'ou-pill err' : 'ou-pill';
+        }
+      } catch (_) {}
+    }
+    refreshTestEndpointBadge();
+
+    document.getElementById('ou-btn-back').onclick = function () {
+      if (window.history.length > 1) {
+        window.history.back();
+      } else {
+        window.location.href = '/dashboard';
+      }
+    };
+
+    // 0. Open internal / shared link (replaces browser address bar for status pages & short links)
+    document.getElementById('ou-btn-open-link').onclick = function () {
+      openModal(
+        'Open Link in OneUptime',
+        '<p>Paste a status page URL (e.g. <code>/status-page/&lt;id&gt;</code>), short link (<code>/l/&lt;code&gt;</code>), or any <code>http://acde.local/...</code> path.</p>' +
+        '<label for="ou-open-url-input">Target Path or URL</label>' +
+        '<input id="ou-open-url-input" type="text" value="' + escapeHtml(window.location.pathname + window.location.search) + '" placeholder="/status-page/..." />' +
+        '<div class="ou-row">' +
+          '<button type="button" class="primary" id="ou-go-url-btn">Open Page</button>' +
+          '<button type="button" id="ou-go-accounts-btn">Accounts</button>' +
+          '<button type="button" id="ou-go-dashboard-btn">Dashboard</button>' +
+        '</div>' +
+        '<div class="ou-status" id="ou-open-url-msg" aria-live="polite">Current path: ' + escapeHtml(window.location.pathname) + '</div>'
+      );
+      var input = document.getElementById('ou-open-url-input');
+      var msg = document.getElementById('ou-open-url-msg');
+      function navigateToInput() {
+        var raw = (input.value || '').trim();
+        if (!raw) {
+          msg.textContent = 'Please enter a path or URL.';
+          return;
+        }
+        try {
+          var u = raw.startsWith('/') ? new URL(raw, window.location.origin) : new URL(raw);
+          if (u.origin === window.location.origin || u.hostname === 'acde.local' || u.hostname === 'localhost') {
+            window.location.href = u.pathname + u.search + u.hash;
+          } else {
+            msg.textContent = 'Only OneUptime internal links (http://acde.local or /...) can be opened here.';
+          }
+        } catch (e) {
+          msg.textContent = 'Invalid URL: ' + e.message;
+        }
+      }
+      document.getElementById('ou-go-url-btn').onclick = navigateToInput;
+      input.onkeydown = function (ev) { if (ev.key === 'Enter') navigateToInput(); };
+      document.getElementById('ou-go-accounts-btn').onclick = function () { window.location.href = '/accounts'; };
+      document.getElementById('ou-go-dashboard-btn').onclick = function () { window.location.href = '/dashboard'; };
+      input.focus();
+    };
+
+    // 1. New Feature: Built-in Controllable HTTP Test Endpoint
+    document.getElementById('ou-btn-test-endpoint').onclick = async function () {
+      openModal(
+        'Built-in HTTP Test Endpoint',
+        '<p>Use this local HTTP endpoint to create HTTP monitors and simulate outages (HTTP 500/503 or latency) without external servers.</p>' +
+        '<label for="ou-te-url">Test Endpoint URL</label>' +
+        '<input id="ou-te-url" type="text" readonly value="Loading..." />' +
+        '<div class="ou-status" id="ou-te-status" aria-live="polite">Loading status...</div>' +
+        '<div class="ou-row">' +
+          '<button type="button" class="ok" id="ou-te-200">Set Healthy (200 OK)</button>' +
+          '<button type="button" class="danger" id="ou-te-500">Simulate Failure (500 Error)</button>' +
+          '<button type="button" class="danger" id="ou-te-503">Simulate Outage (503)</button>' +
+          '<button type="button" id="ou-te-slow">Simulate Slow (3000ms)</button>' +
+          '<button type="button" id="ou-te-reset">Reset Hit Counter</button>' +
+          '<button type="button" class="primary" id="ou-te-copy">Copy URL</button>' +
+        '</div>'
+      );
+
+      async function loadState() {
+        var r = await fetch('/__acde/test-endpoint', { cache: 'no-store' });
+        var d = await r.json();
+        document.getElementById('ou-te-url').value = d.url || '';
+        document.getElementById('ou-te-status').textContent =
+          'Mode: HTTP ' + d.statusCode +
+          (d.delayMs ? ' (delay ' + d.delayMs + 'ms)' : '') +
+          ' | Probe Hits: ' + d.hits +
+          (d.lastHitAt ? ' | Last Hit: ' + d.lastHitAt : ' | No probe hits yet');
+        refreshTestEndpointBadge();
+      }
+
+      async function updateMode(patch) {
+        await fetch('/__acde/test-endpoint', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch)
+        });
+        await loadState();
+      }
+
+      await loadState();
+      document.getElementById('ou-te-200').onclick = function () { updateMode({ statusCode: 200, delayMs: 0 }); };
+      document.getElementById('ou-te-500').onclick = function () { updateMode({ statusCode: 500, delayMs: 0 }); };
+      document.getElementById('ou-te-503').onclick = function () { updateMode({ statusCode: 503, delayMs: 0 }); };
+      document.getElementById('ou-te-slow').onclick = function () { updateMode({ statusCode: 200, delayMs: 3000 }); };
+      document.getElementById('ou-te-reset').onclick = function () { updateMode({ resetHits: true }); };
+      document.getElementById('ou-te-copy').onclick = function () {
+        var urlInput = document.getElementById('ou-te-url');
+        if (navigator.clipboard && urlInput.value) {
+          navigator.clipboard.writeText(urlInput.value).catch(function () {});
+        }
+        urlInput.select();
+        document.getElementById('ou-te-status').textContent += ' | URL copied';
+      };
+    };
+
+    // 2. New Feature: Instant HTTP Probe Tester
+    document.getElementById('ou-btn-quick-probe').onclick = async function () {
+      var defaultUrl = '';
+      try {
+        var te = await (await fetch('/__acde/test-endpoint', { cache: 'no-store' })).json();
+        defaultUrl = te.url || '';
+      } catch (_) {}
+      openModal(
+        'Quick HTTP Probe Tester',
+        '<p>Send an immediate HTTP check from the local backend before creating a monitor.</p>' +
+        '<label for="ou-qp-url">Target URL</label>' +
+        '<input id="ou-qp-url" type="text" value="' + escapeHtml(defaultUrl) + '" placeholder="http://127.0.0.1:8080/health" />' +
+        '<label for="ou-qp-method">HTTP Method</label>' +
+        '<select id="ou-qp-method"><option value="GET">GET</option><option value="HEAD">HEAD</option><option value="POST">POST</option></select>' +
+        '<div class="ou-row"><button type="button" class="primary" id="ou-qp-run">Run Probe Check</button></div>' +
+        '<div class="ou-status" id="ou-qp-status" aria-live="polite">Ready to probe.</div>' +
+        '<pre id="ou-qp-output"></pre>'
+      );
+      document.getElementById('ou-qp-run').onclick = async function () {
+        var url = document.getElementById('ou-qp-url').value.trim();
+        var method = document.getElementById('ou-qp-method').value;
+        var st = document.getElementById('ou-qp-status');
+        var out = document.getElementById('ou-qp-output');
+        st.textContent = 'Probing ' + url + '...';
+        out.textContent = '';
+        try {
+          var r = await fetch('/__acde/quick-probe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: url, method: method })
+          });
+          var d = await r.json();
+          if (d.error) {
+            st.textContent = 'Probe Error: ' + d.error + ' (' + d.durationMs + ' ms)';
+          } else {
+            st.textContent = 'HTTP ' + d.statusCode + ' ' + (d.statusText || '') + ' | Latency: ' + d.durationMs + ' ms';
+            out.textContent = 'Headers:\\n' + JSON.stringify(d.headers, null, 2) + '\\n\\nBody Preview:\\n' + (d.bodyPreview || '(empty)');
+          }
+        } catch (e) {
+          st.textContent = 'Request failed: ' + e.message;
+        }
+      };
+    };
+
+    // 3. New Feature: Bundled Stack Health & Logs Inspector
+    document.getElementById('ou-btn-stack-health').onclick = async function () {
+      openModal(
+        'Bundled Stack Health & Diagnostics',
+        '<div class="ou-row"><button type="button" class="primary" id="ou-sh-refresh">Refresh Health</button><button type="button" id="ou-sh-download">Download Diagnostics JSON</button></div>' +
+        '<div class="ou-status" id="ou-sh-summary" aria-live="polite">Loading stack diagnostics...</div>' +
+        '<pre id="ou-sh-details"></pre>'
+      );
+      var latestData = null;
+      async function loadHealth() {
+        var r = await fetch('/__acde/diagnostics', { cache: 'no-store' });
+        latestData = await r.json();
+        var svcSummary = Object.keys(latestData.services || {}).map(function (k) {
+          return k + ': ' + latestData.services[k];
+        }).join(' | ');
+        document.getElementById('ou-sh-summary').textContent =
+          'Phase: ' + latestData.phase + ' | ' + svcSummary + ' | Data Dir: ' + latestData.dataSizeMb + ' MB';
+        document.getElementById('ou-sh-details').textContent =
+          'IPC Endpoints:\\n' + JSON.stringify(latestData.endpoints, null, 2) +
+          '\\n\\nRecent Service Logs:\\n' + (latestData.logs || []).join('\\n');
+      }
+      await loadHealth();
+      document.getElementById('ou-sh-refresh').onclick = loadHealth;
+      document.getElementById('ou-sh-download').onclick = function () {
+        if (!latestData) return;
+        var blob = new Blob([JSON.stringify(latestData, null, 2)], { type: 'application/json' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'oneuptime-stack-diagnostics.json';
+        a.click();
+      };
+    };
+
+    // 4. New Feature: Export Monitor & Incident Status Report
+    document.getElementById('ou-btn-export-report').onclick = async function () {
+      openModal(
+        'Export Monitor & Incident Report',
+        '<p>Generate a live Markdown or JSON summary of all projects, HTTP monitors, active incidents, and status pages.</p>' +
+        '<div class="ou-row">' +
+          '<button type="button" class="primary" id="ou-er-generate">Generate Report</button>' +
+          '<button type="button" id="ou-er-dl-md">Download Markdown</button>' +
+          '<button type="button" id="ou-er-dl-json">Download JSON</button>' +
+        '</div>' +
+        '<div class="ou-status" id="ou-er-status" aria-live="polite">Click Generate Report to fetch current data.</div>' +
+        '<pre id="ou-er-preview"></pre>'
+      );
+      var reportData = null;
+      async function generate() {
+        var st = document.getElementById('ou-er-status');
+        var pre = document.getElementById('ou-er-preview');
+        st.textContent = 'Generating live report...';
+        try {
+          var r = await fetch('/__acde/export-report', { cache: 'no-store' });
+          reportData = await r.json();
+          if (!r.ok || reportData.error) {
+            st.textContent = reportData.error || ('Failed with HTTP ' + r.status);
+            pre.textContent = '';
+            return;
+          }
+          st.textContent = 'Report generated: ' + reportData.summary.projects + ' project(s), ' +
+            reportData.summary.monitors + ' monitor(s), ' +
+            reportData.summary.incidents + ' incident(s), ' +
+            reportData.summary.statusPages + ' status page(s).';
+          pre.textContent = reportData.markdown;
+        } catch (e) {
+          st.textContent = 'Failed to generate report: ' + e.message;
+        }
+      }
+      await generate();
+      document.getElementById('ou-er-generate').onclick = generate;
+      document.getElementById('ou-er-dl-md').onclick = function () {
+        if (!reportData || !reportData.markdown) return;
+        var blob = new Blob([reportData.markdown], { type: 'text/markdown' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'oneuptime-report.md';
+        a.click();
+      };
+      document.getElementById('ou-er-dl-json').onclick = function () {
+        if (!reportData) return;
+        var blob = new Blob([JSON.stringify(reportData, null, 2)], { type: 'application/json' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'oneuptime-report.json';
+        a.click();
+      };
+    };
+
+    ensureAccessibleLabels(document.body);
+    var obs = new MutationObserver(function () {
+      ensureAccessibleLabels(document.body);
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', injectBar);
+  } else {
+    injectBar();
+  }
+})();
+`;

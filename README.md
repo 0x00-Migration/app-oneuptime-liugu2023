@@ -1,0 +1,109 @@
+# OneUptime for Dopame OS
+
+将开源可观测性平台 **OneUptime** 的核心监控与状态页服务迁移为单应用自包含的 **Dopame OS (ACDE)** 桌面应用：单进程入口统一拉起全部服务，PostgreSQL / Redis / ClickHouse 随包离线运行，不包含 `ee/` 企业版目录，仅迁移核心服务。
+
+---
+
+## 原项目
+
+- **仓库地址**：https://github.com/OneUptime/oneuptime
+- **版本**：`v18.2.1`（上游提交 `76065e488b1842ef3f67429744d0f902d553db95`，2026-12-02）
+- **许可证**：Apache-2.0（详见根目录 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE)，不含企业版 `ee/` 目录）
+
+---
+
+## 改了什么
+
+因上游仓库庞大且赛题要求仅迁核心服务、不含 `ee/`，本仓库在 `oneuptime/` 下仅迁入核心包 `packages/Common`、`packages/App`（仅保留 `Identity`、`BaseAPI`、`Frontend`、`Workers`、`Telemetry/ProbeIngest`、`Notification` 与 `Accounts`/`Dashboard`/`StatusPage` 三个前端，裁剪其余 10 个非核心 FeatureSet、`Tests/`、`Docs/` 及除 `en.json`/`zh-CN.json` 外的其余 17 份大体积翻译包）和 `packages/Probe`，并做了以下最小化适配改动：
+
+1. **`oneuptime/packages/App/Index.ts`**：移除已裁剪的非核心 FeatureSet（`Docs`、`APIReference`、`Install`、`MCP`、`Workflow`、`Runbook`）的静态导入与挂载分支，仅启用核心功能集并以 Community Edition（无 `ee/`）启动。
+2. **`oneuptime/packages/App/FeatureSet/Frontend/Index.ts`、`Common/Server/API/StatusPageAPI.ts`、`Common/Server/API/UserAPI.ts`、`Common/Server/API/UserOnCallLogTimelineAPI.ts`、`Common/Server/Utils/StartServer.ts`**：将原 Docker 容器硬编码路径 `/usr/src/app/...` 与 `/usr/src/Common/...` 改为基于 `__dirname` / `process.cwd()` 的相对路径，使应用可在任意 ACDE 安装目录运行。
+3. **`oneuptime/packages/Common/Server/Utils/Express.ts`**：支持通过 `BIND_HOST=127.0.0.1` 显式绑定回环地址，确保 `App` 与 `Probe` 绝不监听 `0.0.0.0`。
+4. **`oneuptime/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts` 与 `PostgresAdminConnection.ts`**：支持通过 `DATABASE_UNIX_SOCKET_DIR` 连接 PostgreSQL 的 AF_UNIX 套接字目录（绕过 `Hostname` 校验，让 `pg` / TypeORM 走纯 Unix Socket）。
+5. **`oneuptime/packages/Common/Server/Infrastructure/Redis.ts`**：支持通过 `REDIS_UNIX_SOCKET` 将 `ioredis` 与 BullMQ 队列连接切换为 `path` 模式的纯 AF_UNIX 套接字连接。
+6. **`oneuptime/packages/Common/Server/Utils/DataSource/EgressGuard.ts`**：新增 `PROBE_ALLOW_LOOPBACK_MONITORS=true` 开关，允许随包内置的 `Local Probe` 探测本机测试接口（`127.0.0.1` / `localhost` / `::1`）。
+7. **`oneuptime/packages/App/FeatureSet/Telemetry/Index.ts`**：支持 `DISABLE_GRPC_SERVER=true` 与 `MQTT_INGEST_ENABLED=false`，避免启动时占用固定端口 `4317`/`1883`。
+8. **`oneuptime/packages/Common/Server/Utils/VM/VMRunner.ts`、`Common/package.json`、`Probe/package.json`**：将 `isolated-vm` 改为按需懒加载并移除原生可选依赖 `msnodesqlv8`，避免构建阶段 C++ V8 ABI 编译失败。
+9. **ACDE 适配层与构建打包**：
+   - `server.ts`：统一编排入口，首次启动离线解压随包二进制至 `$ACDE_APP_DATA/runtime/<buildId>/`、动态生成并持久化随机密钥（`$ACDE_APP_DATA/secrets.json`）、统一拉起全部服务、实现 Nginx 等价路由重写（`/identity`、`/status-page-api/` 等）与 WebSocket（`/realtime`）反向代理，并在退出时按序优雅关闭全部子进程。
+   - `desktop-bar.ts`：为无地址栏的 ACDE 窗口注入语义化顶栏导航条（`Back`、`Dashboard`、`Open Link` 分享链接入口）、同源 `_blank` 链接窗口内打开以及 4 个内置新功能面板。
+   - `scripts/prepare-binaries.mjs` 与 `scripts/build-all.mjs`：在 `bun install --frozen-lockfile` 的 `postinstall` 阶段构建精简版 OneUptime 前后端并随包打入 Linux x86_64 数据库与运行时压缩包（通过 `acde.config.jsonc` 的 `public: "runtime-bundle"` 进入 `.acde/web/_oneuptime_bundle/`）。
+
+---
+
+## 服务
+
+### 随包带的（全部由 `server.ts` 统一拉起与回收，数据一律写入 `$ACDE_APP_DATA`）
+
+| 服务 | 版本 | 通信方式 | 说明 |
+| --- | --- | --- | --- |
+| **PostgreSQL** | `16.4`（嵌入式便携 Linux x64） | **AF_UNIX**：`$ACDE_APP_SOCKETS/.s.PGSQL.<port>` | 启动参数 `-h "" -c listen_addresses=`，零 TCP 端口；数据目录 `$ACDE_APP_DATA/data/postgres`，首次自动 `initdb` 并建库 `oneuptimedb`。 |
+| **Redis** | `7.4.2`（Linux x64 精简编译） | **AF_UNIX**：`$ACDE_APP_SOCKETS/redis.sock`（10 字节） | 启动参数 `--port 0 --unixsocket ...`，零 TCP 端口；AOF 持久化在 `$ACDE_APP_DATA/data/redis`。 |
+| **ClickHouse** | `26.3.77.6-lts`（官方单文件静态版，含内置 Keeper） | **127.0.0.1 动态空闲端口**（HTTP / Native / Keeper / Raft） | `@clickhouse/client` 仅支持 HTTP/TCP；配置 `<listen_host>127.0.0.1</listen_host>`，数据目录 `$ACDE_APP_DATA/data/clickhouse`，内置单节点 `oneuptime` 集群。 |
+| **Node.js 运行时** | `24.14.0`（Linux x64） | — | 仅携带 `bin/node`，用于确定性运行预编译的 OneUptime App 与 Probe。 |
+| **OneUptime App + Workers** | `18.2.1`（Community Edition） | **127.0.0.1 动态空闲端口**（`BIND_HOST=127.0.0.1`） | 单进程提供注册登录、CRUD API、前端页面（`Accounts`/`Dashboard`/`StatusPage`）、数据库自动迁移与后台任务队列，`HOST=acde.local`。 |
+| **OneUptime Probe** | `18.2.1` | **127.0.0.1 动态空闲端口**（`BIND_HOST=127.0.0.1`） | 自动注册为全局探针 `Local Probe`，开启内网与回环探测，关闭 Syslog/NetFlow/SNMP 固定端口监听。 |
+| **内置 HTTP 测试靶机** | 内置 Node 子进程 | **127.0.0.1 动态空闲端口** | 供应用内一键演练 HTTP 监控与故障模拟。 |
+
+- **外部入口**：ACDE 后端监听 `PORT=3000`（经 `acde-listen.js` 自动映射为 `$ACDE_APP_SOCKETS/3000.sock`），整棵进程树零 `0.0.0.0` / `::` 监听端口。
+
+### 现场安装的
+
+- 无。所有依赖服务（PostgreSQL、Redis、ClickHouse、Node.js、OneUptime App & Probe）均随包离线自带。
+
+---
+
+## 核心功能怎么验
+
+启动应用后，首次打开会显示随包服务启动进度页，待 5 个服务全部变为 `ready` 后自动跳转至 `/accounts/register`（也可通过自动化脚本 `node scripts/e2e-verify.cjs <3000.sock> <extracted-oneuptime-dir>` 一键验证全流程）：
+
+1. **注册登录**
+   - 操作步骤：在 `/accounts/register` 填写邮箱、密码、姓名与公司名并提交注册 → 退出后在 `/accounts/login` 用同一账号重新登录。
+   - 应该看到什么：自托管模式下免邮件验证直接注册成功并登录进入 `/dashboard`；重新登录后正常进入控制台，会话 Cookie 同源生效。
+2. **新建对测试接口的 HTTP 监控**
+   - 操作步骤：在控制台创建项目 → 点击顶栏 **Test Endpoint** 复制内置测试接口地址（如 `http://127.0.0.1:<port>/health`，或填任意本地/公网测试接口）→ 在 **Monitors** 中新建 **API / Website** 类型监控，填写该 URL，保留默认状态规则（`Status Code == 200` 为 `Operational`，`!= 200` 为 `Offline` 并勾选 **Create Incident**）并保存。
+   - 应该看到什么：内置全局探针 `Local Probe` 自动在线关联；等待 1 个周期内，测试接口收到真实探测请求（`Probe Hits` 递增），监控状态保持 `Operational`。
+3. **监控失败时自动建故障**
+   - 操作步骤：点击顶栏 **Test Endpoint** → 点击 **Simulate Failure (500 Error)**（或使你的测试接口返回 `500`）→ 等待内置探针完成下一轮探测。
+   - 应该看到什么：监控状态自动切换为 `Offline`，**Incidents** 列表中自动生成一条关联该监控的新故障（如 `<Monitor Name> is offline`）。
+4. **建状态页显示监控**
+   - 操作步骤：在 **Status Pages** 新建公开状态页 → 在该状态页的 **Resources** 中添加上述 HTTP 监控 → 点击页面链接（或点击顶栏 **Open Link** 输入 `/status-page/<statusPageId>`）打开状态页。
+   - 应该看到什么：窗口内直接加载状态页，正常显示该监控名称与实时状态；在测试接口切为 `500` 触发故障后，状态页实时更新为 `Offline` 并展示活跃故障（Active Incident）；点击顶栏 **Dashboard** 或 **Back** 可一键返回控制台。
+
+---
+
+## 新功能
+
+以下 4 项功能为 Dopame OS 版新增，全部集成在窗口顶栏（`desktop-bar.ts` + `server.ts`），无外部依赖：
+
+1. **内置可控 HTTP 测试靶机（`Test Endpoint`）**
+   - **用途**：在应用内自带一个可控的本地 HTTP 测试接口（`http://127.0.0.1:<port>/health`），无需额外部署测试服务即可直接演练 HTTP 监控、延迟告警与故障自动创建。
+   - **验证步骤**：点击顶栏 **Test Endpoint** → 复制弹窗中的 **Test Endpoint URL** 创建 HTTP 监控 → 观察弹窗内 `Probe Hits` 计数递增 → 点击 **Simulate Failure (500 Error)**（或 **Simulate Outage (503)** / **Simulate Slow (3000ms)**），确认顶栏徽标变红且监控自动转 `Offline` 并新建故障 → 点击 **Set Healthy (200 OK)** 恢复正常。
+2. **一键即时 HTTP 探测诊断（`Quick Probe`）**
+   - **用途**：在创建或修改监控前，从本地后端立即对任意 HTTP/HTTPS URL 发起一次真实探测（支持 `GET`/`HEAD`/`POST`），快速查看状态码、往返延迟（ms）、响应头与响应体片段。
+   - **验证步骤**：点击顶栏 **Quick Probe** → 输入目标 URL（默认填入内置测试接口 URL）并选择请求方法 → 点击 **Run Probe Check** → 弹窗立即展示实时 HTTP 状态码、耗时毫秒数、响应头 JSON 与响应体预览。
+3. **随包服务健康与日志诊断中心（`Stack Health`）**
+   - **用途**：实时监控随包 5 大服务（PostgreSQL、Redis、ClickHouse、OneUptime App、HTTP Probe）的运行状态、IPC 通信通道（`unix://` 套接字路径与 `127.0.0.1` 回环地址）、持久化数据目录体积及最近服务日志，支持一键导出 JSON 诊断快照。
+   - **验证步骤**：点击顶栏 **Stack Health** → 确认 5 项服务状态均为 `ready`，`postgres` 与 `redis` 显示 `unix://...` AF_UNIX 路径，`clickhouse`/`app`/`probe` 显示 `127.0.0.1` 地址，且底部展示实时日志 → 点击 **Refresh Health** 刷新，或点击 **Download Diagnostics JSON** 下载 `oneuptime-stack-diagnostics.json`。
+4. **监控与故障运维简报导出（`Export Report`）**
+   - **用途**：聚合当前登录用户所有项目的监控列表、当前状态、故障列表及状态页链接，一键生成可读的 Markdown 与 JSON 运维简报并支持离线下载归档。
+   - **验证步骤**：登录并创建至少 1 个项目、监控与状态页后，点击顶栏 **Export Report** → 确认预览区列出项目名称、监控及当前状态、故障及状态、`/status-page/<id>` 路径和统计汇总 → 点击 **Download Markdown** 或 **Download JSON** 保存 `oneuptime-report.md` / `oneuptime-report.json`。
+
+*(另：顶栏的 **Open Link** 按钮为无地址栏窗口提供了站内/分享链接打开入口，可直接粘贴 `/status-page/<id>` 或短链接 `/l/<code>` 跳转；同源 `_blank` 链接自动转为窗口内打开。)*
+
+---
+
+## 总管
+
+- **总管能操作**：
+  - 顶栏与全部内置功能面板均采用原生语义化标签（`<header role="banner" aria-label="OneUptime Desktop Navigation">`、`<button>`、`<a href>`、`<label for>`、`<input>`、`<select>`、`role="dialog" aria-modal="true" aria-labelledby`、`aria-live="polite"` 状态文案），所有按钮与输入框均有明确可读名称，无 `div` 模拟按钮。
+  - 启动页使用 `<main aria-live="polite">` 与 `role="alert"` 明确以文字展示各服务启动状态与错误原因。
+  - `desktop-bar.ts` 通过 `MutationObserver` 自动为 OneUptime 原页面中缺失可读文字与 `aria-label` 的纯图标按钮补齐语义标签（从 `title`、`data-testid`、`name` 或 `<svg><title>` 提取），并接管同源 `_blank` 状态页链接为同窗口跳转，使总管 AI 仅靠语义元素即可顺序完成注册登录、建监控、触发故障与查看状态页全流程。
+- **总管能调用**：
+  - 当前 `.github/workflows/check.yml` 锁定 `ACDEV_VERSION: 0.1.3`，其 `acde.config.schema.json` 尚未支持 `actions` 字段（`additionalProperties: false`）。待官方发布包含 `actions` / `acde:actions` 的下一版 `acdev` 后，即可直接对接已就绪的后端接口声明核心调用能力（例如：`simulate_endpoint_failure`、`run_quick_probe`、`export_observability_report`、`get_stack_health`）。
+
+---
+
+## AI 工具
+
+- 使用 **Claude Code** 辅助完成架构分析、核心服务裁剪迁移、AF_UNIX / 127.0.0.1 通信适配、ACDE 单应用编排、桌面功能开发及端到端自动化验证。

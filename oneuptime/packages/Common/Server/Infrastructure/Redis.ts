@@ -218,7 +218,13 @@ export default abstract class Redis {
       redisOptions.commandTimeout = RedisCommandTimeoutMs;
     }
 
-    if (useSentinels && sentinelName) {
+    const redisUnixSocket: string | undefined =
+      process.env["REDIS_UNIX_SOCKET"]?.trim();
+
+    if (redisUnixSocket) {
+      redisOptions.path = redisUnixSocket;
+      delete redisOptions.family;
+    } else if (useSentinels && sentinelName) {
       redisOptions.sentinels = sentinels;
       redisOptions.name = sentinelName;
       redisOptions.sentinelRetryStrategy = retryStrategy;

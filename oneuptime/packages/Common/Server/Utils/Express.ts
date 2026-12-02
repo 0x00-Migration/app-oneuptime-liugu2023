@@ -200,12 +200,19 @@ class Express {
     type ResolveFunction = (app: express.Application) => void;
 
     return new Promise<express.Application>((resolve: ResolveFunction) => {
-      this.httpServer.listen(port?.toNumber() || this.app.get("port"), () => {
+      const listenPort: number = port?.toNumber() || this.app.get("port");
+      const bindHost: string | undefined = process.env["BIND_HOST"]?.trim();
+      const onListen: () => void = (): void => {
         logger.debug(
-          `${appName} server started on port: ${port?.toNumber() || this.app.get("port")}`,
+          `${appName} server started on ${bindHost ? `${bindHost}:` : "port: "}${listenPort}`,
         );
         return resolve(this.app);
-      });
+      };
+      if (bindHost) {
+        this.httpServer.listen(listenPort, bindHost, onListen);
+      } else {
+        this.httpServer.listen(listenPort, onListen);
+      }
     });
   }
 }

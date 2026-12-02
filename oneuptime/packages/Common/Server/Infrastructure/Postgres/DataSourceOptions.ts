@@ -184,10 +184,13 @@ const databaseSslOptions:
     }
   : false;
 
+const effectiveDatabaseHost: string =
+  process.env["DATABASE_UNIX_SOCKET_DIR"]?.trim() || DatabaseHost.toString();
+
 const replicationOptions:
   | { replication: PostgresReplicationBlock }
   | Record<never, never> = postgresReplicationOptions({
-  masterHost: DatabaseHost.toString(),
+  masterHost: effectiveDatabaseHost,
   masterPort: DatabasePort.toNumber(),
   replicaHost: DatabaseReadReplicaHost
     ? DatabaseReadReplicaHost.toString()
@@ -203,7 +206,7 @@ const replicationOptions:
 
 const dataSourceOptions: DataSourceOptions = {
   type: DatabaseType.Postgres,
-  host: DatabaseHost.toString(),
+  host: effectiveDatabaseHost,
   port: DatabasePort.toNumber(),
   username: DatabaseUsername,
   password: DatabasePassword,

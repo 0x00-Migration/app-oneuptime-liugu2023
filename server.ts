@@ -2,10 +2,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { DESKTOP_BAR_JS } from "./desktop-bar";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLE_DIR = path.resolve(__dirname, "../web/_oneuptime_bundle");
@@ -13,7 +15,7 @@ const DATA_ROOT = path.resolve(process.env.ACDE_APP_DATA || process.cwd());
 const LISTEN_PORT = Number(process.env.PORT || 3000);
 const PUBLIC_HOST = process.env.ONEUPTIME_PUBLIC_HOST || "acde.local";
 
-type ServiceName = "postgres" | "redis" | "clickhouse" | "app" | "probe";
+type ServiceName = "postgres" | "redis" | "clickhouse" | "app" | "probe" | "testEndpoint";
 type ServiceState = "pending" | "starting" | "ready" | "error" | "stopped";
 
 interface Secrets {
@@ -35,6 +37,12 @@ interface Ports {
   chRaft: number;
   app: number;
   probe: number;
+  testEndpoint: number;
+}
+
+interface IpcEndpoints {
+  postgresSocketDir: string | null;
+  redisSocketPath: string | null;
 }
 
 interface BundleManifest {
@@ -54,20 +62,25 @@ const state = {
     probe: "pending" as ServiceState,
   },
   ports: null as Ports | null,
+  ipc: {
+    postgresSocketDir: null as string | null,
+    redisSocketPath: null as string | null,
+  } as IpcEndpoints,
   logs: [] as string[],
 };
 
 const children = new Map<ServiceName, ChildProcess>();
 let shuttingDown = false;
 let appTargetPort: number | null = null;
+let testEndpointPort: number | null = null;
 
 function pushLog(tag: string, line: string): void {
   const cleaned = line.replace(/\r/g, "").trimEnd();
   if (!cleaned) return;
   const entry = `[${tag}] ${cleaned}`;
   state.logs.push(entry);
-  if (state.logs.length > 150) {
-    state.logs.splice(0, state.logs.length - 150);
+  if (state.logs.length > 160) {
+    state.logs.splice(0, state.logs.length - 160);
   }
   console.log(entry);
 }
@@ -121,6 +134,20 @@ function runCommand(
       }
     });
   });
+}
+
+function resolveIpcSocketDir(): string {
+  // Prefer $ACDE_APP_SOCKETS for native AF_UNIX sockets (per Dopame OS convention),
+  // falling back to a short /tmp directory if unset or if sun_path would exceed Linux's 108-byte limit.
+  const acdeSockDir = process.env.ACDE_APP_SOCKETS?.trim();
+  if (acdeSockDir && Buffer.byteLength(path.join(acdeSockDir, ".s.PGSQL.65535")) <= 104) {
+    fs.mkdirSync(acdeSockDir, { recursive: true, mode: 0o700 });
+    return acdeSockDir;
+  }
+  const shortHash = crypto.createHash("sha1").update(DATA_ROOT).digest("hex").slice(0, 10);
+  const fallback = path.join(os.tmpdir(), `ou-sock-${shortHash}`);
+  fs.mkdirSync(fallback, { recursive: true, mode: 0o700 });
+  return fallback;
 }
 
 function loadOrCreateSecrets(): Secrets {
@@ -229,7 +256,6 @@ async function ensureRuntimeExtracted(): Promise<{
 
     fs.writeFileSync(readyMarker, new Date().toISOString() + "\n");
 
-    // Clean up older runtime versions to save disk space
     for (const entry of fs.readdirSync(runtimeRoot)) {
       if (entry !== manifest.buildId) {
         fs.rmSync(path.join(runtimeRoot, entry), { recursive: true, force: true });
@@ -240,10 +266,7 @@ async function ensureRuntimeExtracted(): Promise<{
     pushLog("boot", `Using extracted runtime (${manifest.buildId}).`);
   }
 
-  // Locate clickhouse binary inside extracted clickhouse-common-static dir
-  const chCandidates = [
-    path.join(chDir, "usr", "bin", "clickhouse"),
-  ];
+  const chCandidates = [path.join(chDir, "usr", "bin", "clickhouse")];
   for (const entry of fs.readdirSync(chDir)) {
     chCandidates.push(path.join(chDir, entry, "usr", "bin", "clickhouse"));
   }
@@ -266,7 +289,7 @@ async function ensureRuntimeExtracted(): Promise<{
   };
 }
 
-// Allocate 8 free loopback TCP ports via an unpatched child Node process
+// Allocate 9 free loopback TCP ports via an unpatched child Node process
 // (server.ts itself runs under acde-listen.js which turns listen() into unix sockets).
 async function allocateFreePorts(nodeBin: string): Promise<Ports> {
   const script = `
@@ -284,24 +307,23 @@ function getPort() {
 }
 (async () => {
   const held = [];
-  for (let i = 0; i < 8; i++) held.push(await getPort());
+  for (let i = 0; i < 9; i++) held.push(await getPort());
   const ports = held.map(h => h.port);
   await Promise.all(held.map(h => new Promise(r => h.server.close(r))));
   process.stdout.write(JSON.stringify(ports));
 })();
 `;
   const { stdout } = await runCommand(nodeBin, ["-e", script]);
-  const [pg, redis, chHttp, chNative, chKeeper, chRaft, app, probe] = JSON.parse(
-    stdout,
-  ) as number[];
-  return { pg, redis, chHttp, chNative, chKeeper, chRaft, app, probe };
+  const [pg, redis, chHttp, chNative, chKeeper, chRaft, app, probe, testEndpoint] =
+    JSON.parse(stdout) as number[];
+  return { pg, redis, chHttp, chNative, chKeeper, chRaft, app, probe, testEndpoint };
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function waitForTcp(host: string, port: number, timeoutMs: number): Promise<void> {
+function waitForUnixSocket(socketPath: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
     const attempt = () => {
@@ -309,7 +331,15 @@ function waitForTcp(host: string, port: number, timeoutMs: number): Promise<void
         reject(new Error("Shutting down"));
         return;
       }
-      const sock = net.connect({ host, port });
+      if (!fs.existsSync(socketPath)) {
+        if (Date.now() > deadline) {
+          reject(new Error(`Timed out waiting for unix socket ${socketPath}`));
+        } else {
+          setTimeout(attempt, 200);
+        }
+        return;
+      }
+      const sock = net.connect(socketPath);
       sock.once("connect", () => {
         sock.destroy();
         resolve();
@@ -317,9 +347,9 @@ function waitForTcp(host: string, port: number, timeoutMs: number): Promise<void
       sock.once("error", () => {
         sock.destroy();
         if (Date.now() > deadline) {
-          reject(new Error(`Timed out waiting for TCP ${host}:${port}`));
+          reject(new Error(`Timed out connecting to unix socket ${socketPath}`));
         } else {
-          setTimeout(attempt, 250);
+          setTimeout(attempt, 200);
         }
       });
     };
@@ -357,18 +387,96 @@ async function waitForHttpOk(
   throw new Error(`Timed out waiting for HTTP 2xx at ${url}`);
 }
 
+// Built-in controllable local HTTP test endpoint (binds 127.0.0.1 only)
+// Allows users to test HTTP monitors and trigger simulated HTTP 500/503/latency failures inside the app.
+async function startTestEndpoint(nodeBin: string, port: number): Promise<void> {
+  const script = `
+const http = require("node:http");
+const cfg = { statusCode: 200, delayMs: 0, hits: 0, lastHitAt: null };
+const server = http.createServer((req, res) => {
+  if (req.url === "/__control" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      url: "http://127.0.0.1:${port}/health",
+      statusCode: cfg.statusCode,
+      delayMs: cfg.delayMs,
+      hits: cfg.hits,
+      lastHitAt: cfg.lastHitAt,
+    }));
+    return;
+  }
+  if (req.url === "/__control" && req.method === "POST") {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      try {
+        const patch = JSON.parse(body || "{}");
+        if (typeof patch.statusCode === "number" && patch.statusCode >= 100 && patch.statusCode <= 599) {
+          cfg.statusCode = Math.floor(patch.statusCode);
+        }
+        if (typeof patch.delayMs === "number" && patch.delayMs >= 0 && patch.delayMs <= 30000) {
+          cfg.delayMs = Math.floor(patch.delayMs);
+        }
+        if (patch.resetHits) {
+          cfg.hits = 0;
+          cfg.lastHitAt = null;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          url: "http://127.0.0.1:${port}/health",
+          statusCode: cfg.statusCode,
+          delayMs: cfg.delayMs,
+          hits: cfg.hits,
+          lastHitAt: cfg.lastHitAt,
+        }));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: e.message }));
+      }
+    });
+    return;
+  }
+  cfg.hits++;
+  cfg.lastHitAt = new Date().toISOString();
+  const respond = () => {
+    res.writeHead(cfg.statusCode, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      ok: cfg.statusCode >= 200 && cfg.statusCode < 400,
+      statusCode: cfg.statusCode,
+      hits: cfg.hits,
+      timestamp: cfg.lastHitAt,
+    }));
+  };
+  if (cfg.delayMs > 0) {
+    setTimeout(respond, cfg.delayMs);
+  } else {
+    respond();
+  }
+});
+server.listen(${port}, "127.0.0.1", () => {
+  process.stdout.write("READY\\n");
+});
+`;
+  const child = spawn(nodeBin, ["-e", script], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  children.set("testEndpoint", child);
+  await waitForHttpOk(`http://127.0.0.1:${port}/__control`, 10_000);
+  testEndpointPort = port;
+  pushLog("test-endpoint", `Built-in HTTP test endpoint ready at http://127.0.0.1:${port}/health`);
+}
+
 async function startPostgres(
   pgDir: string,
   nodeBin: string,
   oneuptimeDir: string,
+  pgSockDir: string,
   port: number,
   secrets: Secrets,
   logsDir: string,
 ): Promise<void> {
   state.services.postgres = "starting";
   const pgData = path.join(DATA_ROOT, "data", "postgres");
-  const sockHash = crypto.createHash("sha1").update(DATA_ROOT).digest("hex").slice(0, 10);
-  const pgSockDir = path.join(os.tmpdir(), `ou-pg-${sockHash}`);
   fs.mkdirSync(pgSockDir, { recursive: true, mode: 0o700 });
 
   const pgEnv: NodeJS.ProcessEnv = {
@@ -402,7 +510,6 @@ async function startPostgres(
       fs.rmSync(pwFile, { force: true });
     }
   } else {
-    // Clear stale pid file if left behind by an unclean crash
     const stalePid = path.join(pgData, "postmaster.pid");
     if (fs.existsSync(stalePid)) {
       try {
@@ -421,19 +528,20 @@ async function startPostgres(
     }
   }
 
+  // AF_UNIX only: listen_addresses='' (no TCP port opened), socket file .s.PGSQL.<port> in pgSockDir
   const child = spawn(
     path.join(pgDir, "bin", "postgres"),
     [
       "-D",
       pgData,
       "-h",
-      "127.0.0.1",
+      "",
       "-p",
       String(port),
       "-k",
       pgSockDir,
       "-c",
-      "listen_addresses=127.0.0.1",
+      "listen_addresses=",
       "-c",
       "shared_buffers=128MB",
       "-c",
@@ -454,13 +562,13 @@ async function startPostgres(
     }
   });
 
-  await waitForTcp("127.0.0.1", port, 30_000);
+  const pgSockFile = path.join(pgSockDir, `.s.PGSQL.${port}`);
+  await waitForUnixSocket(pgSockFile, 30_000);
   if (exitedEarly !== null) {
     throw new Error(`PostgreSQL exited prematurely with code ${exitedEarly}`);
   }
 
-  // Ensure database "oneuptimedb" exists via bundled node + pg driver
-  // Retry while Postgres finishes WAL recovery (57P03: the database system is starting up)
+  // Ensure database "oneuptimedb" exists over AF_UNIX (retry while Postgres completes WAL recovery)
   const ensureDbScript = `
 const { Client } = require(${JSON.stringify(path.join(oneuptimeDir, "packages", "Common", "node_modules", "pg"))});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -469,7 +577,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let lastErr;
   while (Date.now() < deadline) {
     const c = new Client({
-      host: "127.0.0.1",
+      host: ${JSON.stringify(pgSockDir)},
       port: ${port},
       user: "postgres",
       password: process.env.PGPASSWORD,
@@ -494,27 +602,33 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 `;
   await runCommand(nodeBin, ["-e", ensureDbScript], { env: pgEnv });
 
+  state.ipc.postgresSocketDir = pgSockDir;
   state.services.postgres = "ready";
-  pushLog("postgres", `Ready on 127.0.0.1:${port}`);
+  pushLog("postgres", `Ready via AF_UNIX socket ${pgSockFile}`);
 }
 
 async function startRedis(
   redisDir: string,
-  port: number,
+  sockDir: string,
   secrets: Secrets,
   logsDir: string,
 ): Promise<void> {
   state.services.redis = "starting";
   const redisData = path.join(DATA_ROOT, "data", "redis");
   fs.mkdirSync(redisData, { recursive: true });
+  const redisSock = path.join(sockDir, "redis.sock");
+  fs.rmSync(redisSock, { force: true });
 
+  // AF_UNIX only: --port 0 disables TCP completely, filename "redis.sock" (10 bytes <= 30 bytes)
   const child = spawn(
     path.join(redisDir, "bin", "redis-server"),
     [
-      "--bind",
-      "127.0.0.1",
       "--port",
-      String(port),
+      "0",
+      "--unixsocket",
+      redisSock,
+      "--unixsocketperm",
+      "700",
       "--requirepass",
       secrets.redisPassword,
       "--dir",
@@ -539,15 +653,13 @@ async function startRedis(
     }
   });
 
-  await waitForTcp("127.0.0.1", port, 15_000);
+  await waitForUnixSocket(redisSock, 15_000);
   const redisDeadline = Date.now() + 20_000;
   while (Date.now() < redisDeadline) {
     try {
       const ping = await runCommand(path.join(redisDir, "bin", "redis-cli"), [
-        "-h",
-        "127.0.0.1",
-        "-p",
-        String(port),
+        "-s",
+        redisSock,
         "-a",
         secrets.redisPassword,
         "--no-auth-warning",
@@ -559,8 +671,9 @@ async function startRedis(
     }
     await sleep(250);
   }
+  state.ipc.redisSocketPath = redisSock;
   state.services.redis = "ready";
-  pushLog("redis", `Ready on 127.0.0.1:${port}`);
+  pushLog("redis", `Ready via AF_UNIX socket ${redisSock}`);
 }
 
 async function startClickHouse(
@@ -632,6 +745,7 @@ async function startClickHouse(
 </clickhouse>
 `;
 
+  // ClickHouse binds strictly to 127.0.0.1 on dynamic free ports
   const configXml = `<?xml version="1.0"?>
 <clickhouse>
   <logger>
@@ -662,6 +776,7 @@ async function startClickHouse(
   <mlock_executable>false</mlock_executable>
   <keeper_server>
     <tcp_port>${keeperPort}</tcp_port>
+    <listen_host>127.0.0.1</listen_host>
     <server_id>1</server_id>
     <log_storage_path>${chCoordLog}</log_storage_path>
     <snapshot_storage_path>${chCoordSnap}</snapshot_storage_path>
@@ -741,7 +856,6 @@ async function startClickHouse(
     }
   });
 
-  // Ensure database "oneuptime" exists
   await new Promise<void>((resolve, reject) => {
     const req = http.request(
       {
@@ -780,6 +894,7 @@ async function startOneUptimeApp(
   nodeBin: string,
   oneuptimeDir: string,
   ports: Ports,
+  ipc: IpcEndpoints,
   secrets: Secrets,
   logsDir: string,
 ): Promise<void> {
@@ -796,12 +911,14 @@ async function startOneUptimeApp(
     BILLING_ENABLED: "false",
     APP_ROLE: "all",
     ENABLED_FEATURES: "identity,notification,base-api,frontend,workers,telemetry",
+    BIND_HOST: "127.0.0.1",
     APP_PORT: String(ports.app),
     PORT: String(ports.app),
     HOST: PUBLIC_HOST,
     HTTP_PROTOCOL: "http",
     SERVER_APP_HOSTNAME: "127.0.0.1",
     DATABASE_HOST: "127.0.0.1",
+    DATABASE_UNIX_SOCKET_DIR: ipc.postgresSocketDir || "",
     DATABASE_PORT: String(ports.pg),
     DATABASE_USERNAME: "postgres",
     DATABASE_PASSWORD: secrets.pgPassword,
@@ -812,6 +929,7 @@ async function startOneUptimeApp(
     VALKEY_DB: "0",
     REDIS_HOST: "127.0.0.1",
     REDIS_PORT: String(ports.redis),
+    REDIS_UNIX_SOCKET: ipc.redisSocketPath || "",
     REDIS_PASSWORD: secrets.redisPassword,
     REDIS_DB: "0",
     CLICKHOUSE_HOST: "127.0.0.1",
@@ -855,7 +973,6 @@ async function startOneUptimeApp(
     }
   });
 
-  // First boot runs TypeORM + ClickHouse schema migrations; allow generous timeout
   await waitForHttpOk(`http://127.0.0.1:${ports.app}/status/ready`, 240_000, () => {
     if (exitedEarly !== null) {
       throw new Error(`OneUptime App exited prematurely with code ${exitedEarly}`);
@@ -881,6 +998,7 @@ async function startOneUptimeProbe(
     ...process.env,
     NODE_ENV: "production",
     PRODUCTION: "true",
+    BIND_HOST: "127.0.0.1",
     PORT: String(ports.probe),
     ONEUPTIME_URL: `http://127.0.0.1:${ports.app}`,
     PROBE_NAME: "Local Probe",
@@ -932,7 +1050,6 @@ async function startOneUptimeProbe(
   pushLog("probe", `Ready on 127.0.0.1:${ports.probe}`);
 }
 
-// Replicate OneUptime Nginx route rewrites so no separate Nginx process is needed.
 function rewritePathForApp(rawUrl: string): string {
   const qIdx = rawUrl.indexOf("?");
   const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
@@ -967,6 +1084,301 @@ function rewritePathForApp(rawUrl: string): string {
   }
 
   return rewritten + query;
+}
+
+function readRequestBody(req: http.IncomingMessage, maxBytes = 1024 * 1024): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("Request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function getDirSizeBytes(dir: string): number {
+  let total = 0;
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        total += getDirSizeBytes(full);
+      } else if (entry.isFile()) {
+        total += fs.statSync(full).size;
+      }
+    }
+  } catch {
+    // ignore transient files
+  }
+  return total;
+}
+
+function internalAppRequest(
+  method: string,
+  reqPath: string,
+  body: unknown | null,
+  headers: Record<string, string>,
+): Promise<{ status: number; json: any; text: string }> {
+  return new Promise((resolve, reject) => {
+    if (!appTargetPort) {
+      reject(new Error("OneUptime App is not ready"));
+      return;
+    }
+    const payload = body !== null ? JSON.stringify(body) : null;
+    const reqHeaders: Record<string, string | number> = {
+      Host: PUBLIC_HOST,
+      Accept: "application/json",
+      ...headers,
+    };
+    if (payload !== null) {
+      reqHeaders["Content-Type"] = "application/json";
+      reqHeaders["Content-Length"] = Buffer.byteLength(payload);
+    }
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: appTargetPort,
+        path: reqPath,
+        method,
+        headers: reqHeaders,
+      },
+      (res) => {
+        let data = "";
+        res.on("data", (d) => (data += d.toString("utf8")));
+        res.on("end", () => {
+          let json = null;
+          try {
+            json = JSON.parse(data);
+          } catch {}
+          resolve({ status: res.statusCode || 500, json, text: data });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
+
+async function handleQuickProbe(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<void> {
+  const started = Date.now();
+  try {
+    const body = JSON.parse((await readRequestBody(req)) || "{}") as {
+      url?: string;
+      method?: string;
+    };
+    const rawUrl = (body.url || "").trim();
+    const method = (body.method || "GET").toUpperCase();
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "URL must start with http:// or https://", durationMs: 0 }));
+      return;
+    }
+    const parsed = new URL(rawUrl);
+    const client = parsed.protocol === "https:" ? https : http;
+    const result = await new Promise<{
+      statusCode: number;
+      statusText: string;
+      headers: http.IncomingHttpHeaders;
+      bodyPreview: string;
+    }>((resolve, reject) => {
+      const probeReq = client.request(
+        parsed,
+        { method, timeout: 10_000 },
+        (probeRes) => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          probeRes.on("data", (c: Buffer) => {
+            if (size < 4096) {
+              chunks.push(c.subarray(0, 4096 - size));
+              size += c.length;
+            }
+          });
+          probeRes.on("end", () => {
+            resolve({
+              statusCode: probeRes.statusCode || 0,
+              statusText: probeRes.statusMessage || "",
+              headers: probeRes.headers,
+              bodyPreview: Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+        },
+      );
+      probeReq.on("timeout", () => {
+        probeReq.destroy(new Error("Request timed out after 10s"));
+      });
+      probeReq.on("error", reject);
+      probeReq.end();
+    });
+
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ ...result, durationMs: Date.now() - started }));
+  } catch (err) {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(
+      JSON.stringify({
+        error: err instanceof Error ? err.message : String(err),
+        durationMs: Date.now() - started,
+      }),
+    );
+  }
+}
+
+async function handleExportReport(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<void> {
+  try {
+    const cookie = req.headers.cookie || "";
+    if (!cookie) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Please sign in first to export project monitor & incident reports." }));
+      return;
+    }
+    const projRes = await internalAppRequest(
+      "POST",
+      "/api/project/list-user-projects",
+      {},
+      { Cookie: cookie },
+    );
+    const projects: Array<{ _id: string; name?: string }> = Array.isArray(projRes.json?.data)
+      ? projRes.json.data
+      : Array.isArray(projRes.json)
+        ? projRes.json
+        : [];
+
+    const reportProjects: Array<any> = [];
+    let totalMonitors = 0;
+    let totalIncidents = 0;
+    let totalStatusPages = 0;
+    const mdLines: string[] = [
+      `# OneUptime Observability Report`,
+      ``,
+      `Generated: ${new Date().toISOString()}`,
+      ``,
+    ];
+
+    for (const proj of projects) {
+      const pHeaders = { Cookie: cookie, projectid: proj._id };
+      const [monRes, incRes, spRes] = await Promise.all([
+        internalAppRequest(
+          "POST",
+          "/api/monitor/get-list?limit=100&skip=0",
+          {
+            query: {},
+            select: {
+              _id: true,
+              name: true,
+              monitorType: true,
+              currentMonitorStatus: { name: true, isOperationalState: true },
+            },
+          },
+          pHeaders,
+        ),
+        internalAppRequest(
+          "POST",
+          "/api/incident/get-list?limit=50&skip=0",
+          {
+            query: {},
+            select: {
+              _id: true,
+              title: true,
+              createdAt: true,
+              currentIncidentState: { name: true, isResolvedState: true },
+            },
+          },
+          pHeaders,
+        ),
+        internalAppRequest(
+          "POST",
+          "/api/status-page/get-list?limit=50&skip=0",
+          {
+            query: {},
+            select: { _id: true, name: true, isPublicStatusPage: true },
+          },
+          pHeaders,
+        ),
+      ]);
+
+      const monitors = monRes.json?.data || [];
+      const incidents = incRes.json?.data || [];
+      const statusPages = spRes.json?.data || [];
+      totalMonitors += monitors.length;
+      totalIncidents += incidents.length;
+      totalStatusPages += statusPages.length;
+
+      reportProjects.push({
+        id: proj._id,
+        name: proj.name || proj._id,
+        monitors,
+        incidents,
+        statusPages,
+      });
+
+      mdLines.push(`## Project: ${proj.name || proj._id}`);
+      mdLines.push(``);
+      mdLines.push(`### Monitors (${monitors.length})`);
+      if (monitors.length === 0) {
+        mdLines.push(`- (none)`);
+      } else {
+        for (const m of monitors) {
+          mdLines.push(
+            `- **${m.name}** (${m.monitorType || "Monitor"}) — Status: \`${m.currentMonitorStatus?.name || "Unknown"}\``,
+          );
+        }
+      }
+      mdLines.push(``);
+      mdLines.push(`### Incidents (${incidents.length})`);
+      if (incidents.length === 0) {
+        mdLines.push(`- (none)`);
+      } else {
+        for (const inc of incidents) {
+          mdLines.push(
+            `- **${inc.title}** — State: \`${inc.currentIncidentState?.name || "Unknown"}\``,
+          );
+        }
+      }
+      mdLines.push(``);
+      mdLines.push(`### Status Pages (${statusPages.length})`);
+      if (statusPages.length === 0) {
+        mdLines.push(`- (none)`);
+      } else {
+        for (const sp of statusPages) {
+          mdLines.push(`- **${sp.name}** — Path: \`/status-page/${sp._id}\``);
+        }
+      }
+      mdLines.push(``);
+    }
+
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(
+      JSON.stringify({
+        generatedAt: new Date().toISOString(),
+        summary: {
+          projects: projects.length,
+          monitors: totalMonitors,
+          incidents: totalIncidents,
+          statusPages: totalStatusPages,
+        },
+        projects: reportProjects,
+        markdown: mdLines.join("\n"),
+      }),
+    );
+  } catch (err) {
+    res.writeHead(500, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+  }
 }
 
 function renderLoadingHtml(): string {
@@ -1019,19 +1431,19 @@ function renderLoadingHtml(): string {
   </style>
 </head>
 <body>
-  <div class="card">
+  <main class="card" aria-live="polite">
     <h1>OneUptime</h1>
     <p class="sub" id="phase">Starting local observability stack...</p>
-    <ul class="list">
-      <li class="item"><span>PostgreSQL</span><span class="badge pending" id="s-postgres">pending</span></li>
-      <li class="item"><span>Redis</span><span class="badge pending" id="s-redis">pending</span></li>
-      <li class="item"><span>ClickHouse</span><span class="badge pending" id="s-clickhouse">pending</span></li>
+    <ul class="list" aria-label="Bundled services startup status">
+      <li class="item"><span>PostgreSQL (AF_UNIX)</span><span class="badge pending" id="s-postgres">pending</span></li>
+      <li class="item"><span>Redis (AF_UNIX)</span><span class="badge pending" id="s-redis">pending</span></li>
+      <li class="item"><span>ClickHouse (127.0.0.1)</span><span class="badge pending" id="s-clickhouse">pending</span></li>
       <li class="item"><span>OneUptime App &amp; Workers</span><span class="badge pending" id="s-app">pending</span></li>
       <li class="item"><span>HTTP Monitoring Probe</span><span class="badge pending" id="s-probe">pending</span></li>
     </ul>
-    <div class="errbox" id="errbox"></div>
+    <div class="errbox" id="errbox" role="alert"></div>
     <div class="logs" id="logs">Waiting for services...</div>
-  </div>
+  </main>
   <script>
     async function poll() {
       try {
@@ -1089,6 +1501,14 @@ function proxyHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): 
   headers["x-forwarded-host"] = PUBLIC_HOST;
   headers["x-forwarded-proto"] = "http";
   headers["x-real-ip"] = req.socket.remoteAddress || "127.0.0.1";
+  // Disable upstream compression for HTML page navigations so we can safely inject the desktop bar script
+  const wantsHtml =
+    req.method === "GET" &&
+    typeof req.headers.accept === "string" &&
+    req.headers.accept.includes("text/html");
+  if (wantsHtml) {
+    headers["accept-encoding"] = "identity";
+  }
 
   const proxyReq = http.request(
     {
@@ -1100,13 +1520,41 @@ function proxyHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): 
     },
     (proxyRes) => {
       const respHeaders: http.IncomingHttpHeaders = { ...proxyRes.headers };
-      // Rewrite absolute Location redirects pointing to internal 127.0.0.1:<appPort> if any
       if (typeof respHeaders.location === "string") {
         respHeaders.location = respHeaders.location.replace(
           new RegExp(`^http://127\\.0\\.0\\.1:${targetPort}(?=/|$)`),
           `http://${PUBLIC_HOST}`,
         );
       }
+
+      const contentType = String(respHeaders["content-type"] || "");
+      const contentEncoding = String(respHeaders["content-encoding"] || "");
+      const isHtmlPage =
+        req.method === "GET" &&
+        contentType.includes("text/html") &&
+        !contentEncoding &&
+        (proxyRes.statusCode === 200 || proxyRes.statusCode === 404);
+
+      if (isHtmlPage) {
+        const chunks: Buffer[] = [];
+        proxyRes.on("data", (c: Buffer) => chunks.push(c));
+        proxyRes.on("end", () => {
+          let html = Buffer.concat(chunks).toString("utf8");
+          const tag = '<script src="/__acde/desktop-bar.js" defer></script>';
+          if (html.includes("</body>")) {
+            html = html.replace("</body>", `${tag}</body>`);
+          } else {
+            html += tag;
+          }
+          const outBuf = Buffer.from(html, "utf8");
+          delete respHeaders["content-length"];
+          respHeaders["content-length"] = String(outBuf.length);
+          res.writeHead(proxyRes.statusCode || 200, respHeaders);
+          res.end(outBuf);
+        });
+        return;
+      }
+
       res.writeHead(proxyRes.statusCode || 502, respHeaders);
       proxyRes.pipe(res);
     },
@@ -1164,7 +1612,14 @@ async function shutdownAll(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   pushLog("boot", "Shutting down all bundled services...");
-  const order: ServiceName[] = ["probe", "app", "clickhouse", "redis", "postgres"];
+  const order: ServiceName[] = [
+    "testEndpoint",
+    "probe",
+    "app",
+    "clickhouse",
+    "redis",
+    "postgres",
+  ];
 
   for (const name of order) {
     const child = children.get(name);
@@ -1176,7 +1631,6 @@ async function shutdownAll(): Promise<void> {
     }
   }
 
-  // Wait up to 2.2s for clean exit (ACDE sends SIGKILL at 3s)
   const deadline = Date.now() + 2200;
   while (Date.now() < deadline) {
     const anyAlive = [...children.values()].some((c) => c.exitCode === null);
@@ -1201,18 +1655,19 @@ async function bootStack(): Promise<void> {
     fs.mkdirSync(logsDir, { recursive: true });
 
     const secrets = loadOrCreateSecrets();
+    const ipcSockDir = resolveIpcSocketDir();
     const { nodeBin, pgDir, redisDir, clickhouseBin, oneuptimeDir } =
       await ensureRuntimeExtracted();
 
-    state.phase = "allocating local ports";
+    state.phase = "allocating local loopback ports";
     const ports = await allocateFreePorts(nodeBin);
     state.ports = ports;
-    pushLog("boot", `Allocated internal ports: ${JSON.stringify(ports)}`);
+    pushLog("boot", `IPC socket dir: ${ipcSockDir} | internal ports: ${JSON.stringify(ports)}`);
 
-    state.phase = "starting PostgreSQL, Redis, and ClickHouse";
+    state.phase = "starting PostgreSQL, Redis, ClickHouse, and Test Endpoint";
     await Promise.all([
-      startPostgres(pgDir, nodeBin, oneuptimeDir, ports.pg, secrets, logsDir),
-      startRedis(redisDir, ports.redis, secrets, logsDir),
+      startPostgres(pgDir, nodeBin, oneuptimeDir, ipcSockDir, ports.pg, secrets, logsDir),
+      startRedis(redisDir, ipcSockDir, secrets, logsDir),
       startClickHouse(
         clickhouseBin,
         ports.chHttp,
@@ -1222,10 +1677,11 @@ async function bootStack(): Promise<void> {
         secrets,
         logsDir,
       ),
+      startTestEndpoint(nodeBin, ports.testEndpoint),
     ]);
 
     state.phase = "starting OneUptime App & running migrations";
-    await startOneUptimeApp(nodeBin, oneuptimeDir, ports, secrets, logsDir);
+    await startOneUptimeApp(nodeBin, oneuptimeDir, ports, state.ipc, secrets, logsDir);
 
     state.phase = "starting HTTP Monitoring Probe";
     await startOneUptimeProbe(nodeBin, oneuptimeDir, ports, secrets, logsDir);
@@ -1243,6 +1699,16 @@ async function bootStack(): Promise<void> {
 
 const server = http.createServer((req, res) => {
   const url = req.url || "/";
+
+  if (url === "/__acde/desktop-bar.js") {
+    res.writeHead(200, {
+      "Content-Type": "application/javascript; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end(DESKTOP_BAR_JS);
+    return;
+  }
+
   if (url === "/__acde/status" || url.startsWith("/__acde/status?")) {
     res.writeHead(200, {
       "Content-Type": "application/json",
@@ -1257,6 +1723,75 @@ const server = http.createServer((req, res) => {
         logs: state.logs.slice(-40),
       }),
     );
+    return;
+  }
+
+  if (url === "/__acde/diagnostics") {
+    const dataBytes = getDirSizeBytes(path.join(DATA_ROOT, "data"));
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    });
+    res.end(
+      JSON.stringify({
+        phase: state.phase,
+        ready: state.ready,
+        services: state.services,
+        dataDir: DATA_ROOT,
+        dataSizeMb: Number((dataBytes / 1048576).toFixed(2)),
+        endpoints: {
+          postgres: state.ipc.postgresSocketDir
+            ? `unix://${path.join(state.ipc.postgresSocketDir, `.s.PGSQL.${state.ports?.pg || 5432}`)}`
+            : null,
+          redis: state.ipc.redisSocketPath ? `unix://${state.ipc.redisSocketPath}` : null,
+          clickhouse: state.ports ? `http://127.0.0.1:${state.ports.chHttp}` : null,
+          app: state.ports ? `http://127.0.0.1:${state.ports.app}` : null,
+          probe: state.ports ? `http://127.0.0.1:${state.ports.probe}` : null,
+          testEndpoint: testEndpointPort ? `http://127.0.0.1:${testEndpointPort}/health` : null,
+        },
+        logs: state.logs.slice(-60),
+      }),
+    );
+    return;
+  }
+
+  if (url === "/__acde/test-endpoint") {
+    if (!testEndpointPort) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Test endpoint is starting" }));
+      return;
+    }
+    const proxy = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: testEndpointPort,
+        path: "/__control",
+        method: req.method,
+        headers: { "Content-Type": "application/json" },
+      },
+      (upRes) => {
+        res.writeHead(upRes.statusCode || 200, {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+        });
+        upRes.pipe(res);
+      },
+    );
+    proxy.on("error", (err) => {
+      res.writeHead(502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: err.message }));
+    });
+    req.pipe(proxy);
+    return;
+  }
+
+  if (url === "/__acde/quick-probe" && req.method === "POST") {
+    void handleQuickProbe(req, res);
+    return;
+  }
+
+  if (url === "/__acde/export-report" && req.method === "GET") {
+    void handleExportReport(req, res);
     return;
   }
 
