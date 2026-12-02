@@ -25,10 +25,26 @@ const VERSIONS = {
 };
 
 const URLS = {
-  node: `https://nodejs.org/dist/v${VERSIONS.node}/node-v${VERSIONS.node}-linux-x64.tar.xz`,
-  postgres: `https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/${VERSIONS.postgres}/embedded-postgres-binaries-linux-amd64-${VERSIONS.postgres}.jar`,
-  redis: `https://download.redis.io/releases/redis-${VERSIONS.redis}.tar.gz`,
-  clickhouse: `https://github.com/ClickHouse/ClickHouse/releases/download/v${VERSIONS.clickhouse}/clickhouse-common-static-${VERSIONS.clickhouseFileVersion}-amd64.tgz`,
+  node: [
+    `https://nodejs.org/dist/v${VERSIONS.node}/node-v${VERSIONS.node}-linux-x64.tar.xz`,
+  ],
+  // GitHub Releases first (fast & never rate-limited on GitHub Actions),
+  // with Google Maven Central mirrors as automatic fallback.
+  postgresTarGz: [
+    `https://github.com/theseus-rs/postgresql-binaries/releases/download/${VERSIONS.postgres}/postgresql-${VERSIONS.postgres}-x86_64-unknown-linux-gnu.tar.gz`,
+  ],
+  postgresJarFallback: [
+    `https://maven-central.storage-download.googleapis.com/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/${VERSIONS.postgres}/embedded-postgres-binaries-linux-amd64-${VERSIONS.postgres}.jar`,
+    `https://maven-central-eu.storage-download.googleapis.com/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/${VERSIONS.postgres}/embedded-postgres-binaries-linux-amd64-${VERSIONS.postgres}.jar`,
+    `https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/${VERSIONS.postgres}/embedded-postgres-binaries-linux-amd64-${VERSIONS.postgres}.jar`,
+  ],
+  redis: [
+    `https://github.com/redis/redis/archive/refs/tags/${VERSIONS.redis}.tar.gz`,
+    `https://download.redis.io/releases/redis-${VERSIONS.redis}.tar.gz`,
+  ],
+  clickhouse: [
+    `https://github.com/ClickHouse/ClickHouse/releases/download/v${VERSIONS.clickhouse}/clickhouse-common-static-${VERSIONS.clickhouseFileVersion}-amd64.tgz`,
+  ],
 };
 
 function run(cmd, args, opts = {}) {
@@ -58,26 +74,38 @@ function run(cmd, args, opts = {}) {
   });
 }
 
-async function downloadFile(url, dest) {
+async function downloadFile(urlOrList, dest) {
   if (fs.existsSync(dest) && fs.statSync(dest).size > 0) {
     console.log(`[binaries] cached: ${path.basename(dest)}`);
     return;
   }
-  const tmp = `${dest}.tmp.${process.pid}`;
-  console.log(`[binaries] downloading ${url}`);
-  await run("curl", [
-    "-fsSL",
-    "--retry",
-    "4",
-    "--retry-delay",
-    "3",
-    "--connect-timeout",
-    "30",
-    "-o",
-    tmp,
-    url,
-  ]);
-  fs.renameSync(tmp, dest);
+  const urls = Array.isArray(urlOrList) ? urlOrList : [urlOrList];
+  let lastErr = null;
+  for (const url of urls) {
+    const tmp = `${dest}.tmp.${process.pid}`;
+    try {
+      console.log(`[binaries] downloading ${url}`);
+      await run("curl", [
+        "-fsSL",
+        "--retry",
+        "3",
+        "--retry-delay",
+        "2",
+        "--connect-timeout",
+        "30",
+        "-o",
+        tmp,
+        url,
+      ]);
+      fs.renameSync(tmp, dest);
+      return;
+    } catch (err) {
+      lastErr = err;
+      fs.rmSync(tmp, { force: true });
+      console.warn(`[binaries] download failed from ${url}, trying next mirror if available...`);
+    }
+  }
+  throw lastErr || new Error(`Failed to download ${path.basename(dest)}`);
 }
 
 async function prepareNode() {
@@ -86,7 +114,7 @@ async function prepareNode() {
     CACHE_DIR,
     `node-${VERSIONS.node}-slim-linux-x64.tar.gz`,
   );
-  if (fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
+  if (!process.env.CI && fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
     fs.copyFileSync(cacheOut, outArchive);
     console.log("[binaries] node ready from cache");
     return;
@@ -97,7 +125,6 @@ async function prepareNode() {
 
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "ou-node-"));
   try {
-    // Extract only bin/node and lib/node_modules/npm (minimal, or just bin/node)
     await run("tar", [
       "-xJf",
       rawTar,
@@ -129,23 +156,47 @@ async function preparePostgres() {
     CACHE_DIR,
     `postgres-${VERSIONS.postgres}-linux-x64.tar.xz`,
   );
-  if (fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
+  if (!process.env.CI && fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
     fs.copyFileSync(cacheOut, outArchive);
     console.log("[binaries] postgres ready from cache");
     return;
   }
 
-  const rawJar = path.join(
-    CACHE_DIR,
-    `embedded-postgres-${VERSIONS.postgres}.jar`,
-  );
-  await downloadFile(URLS.postgres, rawJar);
-
-  // Extract the inner .txz archive from the jar (zip) using python3 zipfile
   const tmpOut = `${cacheOut}.tmp`;
-  await run("python3", [
-    "-c",
-    `
+
+  // Prefer GitHub Releases (theseus-rs/postgresql-binaries, never 429 on GitHub Actions)
+  const rawTarGz = path.join(
+    CACHE_DIR,
+    `postgresql-${VERSIONS.postgres}-x86_64-unknown-linux-gnu.tar.gz`,
+  );
+  let packed = false;
+  try {
+    await downloadFile(URLS.postgresTarGz, rawTarGz);
+    const stage = fs.mkdtempSync(path.join(os.tmpdir(), "ou-pg-"));
+    try {
+      await run("tar", ["-xzf", rawTarGz, "--strip-components=1", "-C", stage]);
+      await run("tar", ["-cJf", tmpOut, "-C", stage, "."]);
+      packed = true;
+    } finally {
+      fs.rmSync(stage, { recursive: true, force: true });
+      if (process.env.CI) {
+        fs.rmSync(rawTarGz, { force: true });
+      }
+    }
+  } catch (err) {
+    console.warn(`[binaries] GitHub Releases Postgres failed (${err.message}), falling back to Maven mirrors...`);
+    fs.rmSync(tmpOut, { force: true });
+  }
+
+  if (!packed) {
+    const rawJar = path.join(
+      CACHE_DIR,
+      `embedded-postgres-${VERSIONS.postgres}.jar`,
+    );
+    await downloadFile(URLS.postgresJarFallback, rawJar);
+    await run("python3", [
+      "-c",
+      `
 import zipfile, sys
 jar_path, out_path = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(jar_path, "r") as z:
@@ -159,12 +210,16 @@ with zipfile.ZipFile(jar_path, "r") as z:
                 break
             dst.write(chunk)
 `,
-    rawJar,
-    tmpOut,
-  ]);
+      rawJar,
+      tmpOut,
+    ]);
+    if (process.env.CI) {
+      fs.rmSync(rawJar, { force: true });
+    }
+  }
+
   if (process.env.CI) {
     fs.renameSync(tmpOut, outArchive);
-    fs.rmSync(rawJar, { force: true });
   } else {
     fs.renameSync(tmpOut, cacheOut);
     fs.copyFileSync(cacheOut, outArchive);
@@ -180,7 +235,7 @@ async function prepareRedis() {
     CACHE_DIR,
     `redis-${VERSIONS.redis}-linux-x64.tar.gz`,
   );
-  if (fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
+  if (!process.env.CI && fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
     fs.copyFileSync(cacheOut, outArchive);
     console.log("[binaries] redis ready from cache");
     return;
@@ -192,7 +247,12 @@ async function prepareRedis() {
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "ou-redis-"));
   try {
     await run("tar", ["-xzf", rawTar, "-C", stage]);
-    const srcDir = path.join(stage, `redis-${VERSIONS.redis}`);
+    const extractedEntries = fs
+      .readdirSync(stage, { withFileTypes: true })
+      .filter((e) => e.isDirectory());
+    const srcDir = extractedEntries.length
+      ? path.join(stage, extractedEntries[0].name)
+      : path.join(stage, `redis-${VERSIONS.redis}`);
     const jobs = String(Math.max(1, Math.min(os.cpus().length, 8)));
     console.log(`[binaries] compiling redis-server (${jobs} jobs)...`);
     await run(
@@ -244,13 +304,12 @@ async function prepareClickHouse() {
     CACHE_DIR,
     `clickhouse-${VERSIONS.clickhouseFileVersion}-linux-x64.tar.gz`,
   );
-  if (fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
+  if (!process.env.CI && fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
     fs.copyFileSync(cacheOut, outArchive);
     console.log("[binaries] clickhouse ready from cache");
     return;
   }
 
-  // ClickHouse common-static tgz is already a compact gzipped archive containing usr/bin/clickhouse
   if (process.env.CI) {
     await downloadFile(URLS.clickhouse, outArchive);
   } else {
