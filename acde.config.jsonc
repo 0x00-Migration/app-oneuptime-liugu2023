@@ -5,8 +5,6 @@
   "label": "OneUptime",
   "icon": "icon.svg",
   "entry": "/",
-  "framework": "none",
-  "public": "runtime-bundle",
   "size": [1280, 820],
   "heapMb": 1024,
   "capabilities": {},
@@ -215,6 +213,7 @@
   ],
   "backend": {
     "entry": "server.ts",
-    "port": 3000
+    "port": 3000,
+    "files": ["runtime-bundle/_oneuptime_bundle"]
   }
 }

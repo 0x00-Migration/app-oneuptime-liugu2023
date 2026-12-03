@@ -28,7 +28,7 @@
 10. **ACDE 适配层与构建打包**：
    - `server.ts`：统一编排入口，首次启动离线解压随包二进制至 `$ACDE_APP_DATA/runtime/<buildId>/`、动态生成并持久化随机密钥（`$ACDE_APP_DATA/secrets.json`）、统一拉起全部服务、实现 Nginx 等价路由重写（`/identity`、`/status-page-api/` 等）与 WebSocket（`/realtime`）反向代理，并在退出时按序优雅关闭全部子进程。
    - `desktop-bar.ts`：为无地址栏的 ACDE 窗口注入语义化顶栏导航条（`Back`、`Dashboard`、`Open Link` 分享链接入口）、同源 `_blank` 链接窗口内打开以及 4 个内置新功能面板。
-   - `scripts/prepare-binaries.mjs` 与 `scripts/build-all.mjs`：在 `bun install --frozen-lockfile` 的 `postinstall` 阶段构建精简版 OneUptime 前后端并随包打入 Linux x86_64 数据库与运行时压缩包（通过 `acde.config.jsonc` 的 `public: "runtime-bundle"` 进入 `.acde/web/_oneuptime_bundle/`）。
+   - `scripts/prepare-binaries.mjs` 与 `scripts/build-all.mjs`：在 `bun install --frozen-lockfile` 的 `postinstall` 阶段构建精简版 OneUptime 前后端并随包打入 Linux x86_64 数据库与运行时压缩包（通过 `acde.config.jsonc` 的 `backend.files: ["runtime-bundle/_oneuptime_bundle"]` 原样拷入 `.acde/backend/runtime-bundle/_oneuptime_bundle/`）。
 
 ---
 
