@@ -1,0 +1,813 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import {
+  attachLogs,
+  pushLog,
+  runCommand,
+  sleep,
+  waitForHttpOk,
+  waitForUnixSocket,
+} from "./process-utils";
+import type {
+  BundleManifest,
+  Ports,
+  RuntimePaths,
+  Secrets,
+  ServiceName,
+  StackState,
+} from "./types";
+
+export interface ServiceSupervisor {
+  children: Map<ServiceName, ChildProcess>;
+  isShuttingDown: () => boolean;
+}
+
+export async function ensureRuntimeExtracted(
+  bundleDir: string,
+  dataRoot: string,
+  state: StackState,
+): Promise<RuntimePaths> {
+  const manifestPath = path.join(bundleDir, "manifest.json");
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`Bundled runtime manifest not found at ${manifestPath}`);
+  }
+  const manifest = JSON.parse(
+    fs.readFileSync(manifestPath, "utf8"),
+  ) as BundleManifest;
+  const runtimeRoot = path.join(dataRoot, "runtime");
+  const runtimeDir = path.join(runtimeRoot, manifest.buildId);
+  const readyMarker = path.join(runtimeDir, ".extracted");
+
+  const nodeDir = path.join(runtimeDir, "node");
+  const pgDir = path.join(runtimeDir, "postgres");
+  const redisDir = path.join(runtimeDir, "redis");
+  const chDir = path.join(runtimeDir, "clickhouse");
+  const oneuptimeDir = path.join(runtimeDir, "oneuptime");
+
+  if (!fs.existsSync(readyMarker)) {
+    state.phase = "extracting bundled services";
+    pushLog(state, "boot", `Extracting bundled runtime (${manifest.buildId})...`);
+    for (const dir of [nodeDir, pgDir, redisDir, chDir, oneuptimeDir]) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const archivesDir = path.join(bundleDir, "archives");
+    await Promise.all([
+      runCommand("tar", ["-xzf", path.join(archivesDir, "node-linux-x64.tar.gz"), "-C", nodeDir]),
+      runCommand("tar", ["-xJf", path.join(archivesDir, "postgres-linux-x64.tar.xz"), "-C", pgDir]),
+      runCommand("tar", ["-xzf", path.join(archivesDir, "redis-linux-x64.tar.gz"), "-C", redisDir]),
+      runCommand("tar", ["-xzf", path.join(archivesDir, "clickhouse-linux-x64.tar.gz"), "-C", chDir]),
+      runCommand("tar", ["-xzf", path.join(archivesDir, "oneuptime-linux-x64.tar.gz"), "-C", oneuptimeDir]),
+    ]);
+
+    fs.writeFileSync(readyMarker, `${new Date().toISOString()}\n`);
+
+    for (const entry of fs.readdirSync(runtimeRoot)) {
+      if (entry !== manifest.buildId) {
+        fs.rmSync(path.join(runtimeRoot, entry), { recursive: true, force: true });
+      }
+    }
+    pushLog(state, "boot", "Bundled runtime extracted.");
+  } else {
+    pushLog(state, "boot", `Using extracted runtime (${manifest.buildId}).`);
+  }
+
+  const chCandidates = [path.join(chDir, "usr", "bin", "clickhouse")];
+  for (const entry of fs.readdirSync(chDir)) {
+    chCandidates.push(path.join(chDir, entry, "usr", "bin", "clickhouse"));
+  }
+  const clickhouseBin = chCandidates.find((p) => fs.existsSync(p));
+  if (!clickhouseBin) {
+    throw new Error(`ClickHouse binary not found in ${chDir}`);
+  }
+
+  const nodeBin = path.join(nodeDir, "bin", "node");
+  fs.chmodSync(nodeBin, 0o755);
+  fs.chmodSync(clickhouseBin, 0o755);
+
+  return { runtimeDir, nodeBin, pgDir, redisDir, clickhouseBin, oneuptimeDir };
+}
+
+/**
+ * Built-in controllable local HTTP test endpoint (127.0.0.1 only) so users can
+ * exercise HTTP monitoring and simulated HTTP 500/503/latency failures in-app.
+ */
+export async function startTestEndpoint(
+  nodeBin: string,
+  port: number,
+  state: StackState,
+  sup: ServiceSupervisor,
+): Promise<void> {
+  const script = `
+const http = require("node:http");
+const cfg = { statusCode: 200, delayMs: 0, hits: 0, lastHitAt: null };
+const snapshot = () => ({
+  url: "http://127.0.0.1:${port}/health",
+  statusCode: cfg.statusCode,
+  delayMs: cfg.delayMs,
+  hits: cfg.hits,
+  lastHitAt: cfg.lastHitAt,
+});
+http.createServer((req, res) => {
+  if (req.url === "/__control" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(snapshot()));
+    return;
+  }
+  if (req.url === "/__control" && req.method === "POST") {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      try {
+        const patch = JSON.parse(body || "{}");
+        if (typeof patch.statusCode === "number" && patch.statusCode >= 100 && patch.statusCode <= 599) {
+          cfg.statusCode = Math.floor(patch.statusCode);
+        }
+        if (typeof patch.delayMs === "number" && patch.delayMs >= 0 && patch.delayMs <= 30000) {
+          cfg.delayMs = Math.floor(patch.delayMs);
+        }
+        if (patch.resetHits) {
+          cfg.hits = 0;
+          cfg.lastHitAt = null;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(snapshot()));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: e.message }));
+      }
+    });
+    return;
+  }
+  cfg.hits++;
+  cfg.lastHitAt = new Date().toISOString();
+  const reply = () => {
+    res.writeHead(cfg.statusCode, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      ok: cfg.statusCode >= 200 && cfg.statusCode < 400,
+      statusCode: cfg.statusCode,
+      hits: cfg.hits,
+      timestamp: cfg.lastHitAt,
+    }));
+  };
+  if (cfg.delayMs > 0) setTimeout(reply, cfg.delayMs);
+  else reply();
+}).listen(${port}, "127.0.0.1", () => process.stdout.write("READY\\n"));
+`;
+  const child = spawn(nodeBin, ["-e", script], { stdio: ["ignore", "pipe", "pipe"] });
+  sup.children.set("testEndpoint", child);
+  await waitForHttpOk(`http://127.0.0.1:${port}/__control`, 10_000, sup.isShuttingDown);
+  state.testEndpointPort = port;
+  pushLog(state, "test-endpoint", `Ready at http://127.0.0.1:${port}/health`);
+}
+
+export async function startPostgres(
+  pgDir: string,
+  nodeBin: string,
+  oneuptimeDir: string,
+  dataRoot: string,
+  pgSockDir: string,
+  port: number,
+  secrets: Secrets,
+  logsDir: string,
+  state: StackState,
+  sup: ServiceSupervisor,
+): Promise<void> {
+  state.services.postgres = "starting";
+  const pgData = path.join(dataRoot, "data", "postgres");
+  fs.mkdirSync(pgSockDir, { recursive: true, mode: 0o700 });
+
+  const pgEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    LD_LIBRARY_PATH: `${path.join(pgDir, "lib")}${process.env.LD_LIBRARY_PATH ? `:${process.env.LD_LIBRARY_PATH}` : ""}`,
+    PGPASSWORD: secrets.pgPassword,
+    LC_ALL: "C",
+  };
+
+  if (!fs.existsSync(path.join(pgData, "PG_VERSION"))) {
+    pushLog(state, "postgres", "Initializing PostgreSQL data directory...");
+    fs.mkdirSync(pgData, { recursive: true, mode: 0o700 });
+    const pwFile = path.join(pgSockDir, "pgpass");
+    fs.writeFileSync(pwFile, `${secrets.pgPassword}\n`, { mode: 0o600 });
+    try {
+      await runCommand(
+        path.join(pgDir, "bin", "initdb"),
+        [
+          "-D", pgData,
+          "-U", "postgres",
+          "--encoding=UTF8",
+          "--locale=C",
+          "--auth=scram-sha-256",
+          `--pwfile=${pwFile}`,
+        ],
+        { env: pgEnv },
+      );
+    } finally {
+      fs.rmSync(pwFile, { force: true });
+    }
+  } else {
+    const stalePid = path.join(pgData, "postmaster.pid");
+    if (fs.existsSync(stalePid)) {
+      try {
+        const pid = Number(fs.readFileSync(stalePid, "utf8").split("\n")[0]?.trim());
+        if (pid > 0) {
+          try {
+            process.kill(pid, 0);
+          } catch {
+            fs.rmSync(stalePid, { force: true });
+          }
+        }
+      } catch {
+        // Ignore unreadable pid file
+      }
+    }
+  }
+
+  // Pure AF_UNIX mode: listen_addresses='' (zero TCP ports opened)
+  const child = spawn(
+    path.join(pgDir, "bin", "postgres"),
+    [
+      "-D", pgData,
+      "-h", "",
+      "-p", String(port),
+      "-k", pgSockDir,
+      "-c", "listen_addresses=",
+      "-c", "shared_buffers=128MB",
+      "-c", "max_connections=100",
+      "-c", "logging_collector=off",
+    ],
+    { env: pgEnv, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  sup.children.set("postgres", child);
+  attachLogs(state, "postgres", child, path.join(logsDir, "postgres.log"));
+
+  let exitedEarly: number | null = null;
+  child.on("exit", (code) => {
+    exitedEarly = code ?? 1;
+    if (!sup.isShuttingDown()) state.services.postgres = "error";
+  });
+
+  const pgSockFile = path.join(pgSockDir, `.s.PGSQL.${port}`);
+  await waitForUnixSocket(pgSockFile, 30_000, sup.isShuttingDown);
+  if (exitedEarly !== null) {
+    throw new Error(`PostgreSQL exited prematurely with code ${exitedEarly}`);
+  }
+
+  // Ensure database "oneuptimedb" exists over AF_UNIX (retries through WAL recovery 57P03)
+  const pgModule = JSON.stringify(
+    path.join(oneuptimeDir, "packages", "Common", "node_modules", "pg"),
+  );
+  const ensureDbScript = `
+const { Client } = require(${pgModule});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  const deadline = Date.now() + 30000;
+  let lastErr;
+  while (Date.now() < deadline) {
+    const c = new Client({
+      host: ${JSON.stringify(pgSockDir)},
+      port: ${port},
+      user: "postgres",
+      password: process.env.PGPASSWORD,
+      database: "postgres",
+    });
+    try {
+      await c.connect();
+      const r = await c.query("SELECT 1 FROM pg_database WHERE datname = 'oneuptimedb'");
+      if (r.rowCount === 0) await c.query("CREATE DATABASE oneuptimedb");
+      await c.end();
+      return;
+    } catch (err) {
+      lastErr = err;
+      try { await c.end(); } catch {}
+      await sleep(300);
+    }
+  }
+  throw lastErr || new Error("Timed out connecting to PostgreSQL");
+})();
+`;
+  await runCommand(nodeBin, ["-e", ensureDbScript], { env: pgEnv });
+
+  state.ipc.postgresSocketDir = pgSockDir;
+  state.services.postgres = "ready";
+  pushLog(state, "postgres", `Ready via AF_UNIX socket ${pgSockFile}`);
+}
+
+export async function startRedis(
+  redisDir: string,
+  dataRoot: string,
+  sockDir: string,
+  secrets: Secrets,
+  logsDir: string,
+  state: StackState,
+  sup: ServiceSupervisor,
+): Promise<void> {
+  state.services.redis = "starting";
+  const redisData = path.join(dataRoot, "data", "redis");
+  fs.mkdirSync(redisData, { recursive: true });
+  const redisSock = path.join(sockDir, "redis.sock");
+  fs.rmSync(redisSock, { force: true });
+
+  // Pure AF_UNIX mode: --port 0 disables TCP completely; socket name "redis.sock" (10 bytes <= 30)
+  const child = spawn(
+    path.join(redisDir, "bin", "redis-server"),
+    [
+      "--port", "0",
+      "--unixsocket", redisSock,
+      "--unixsocketperm", "700",
+      "--requirepass", secrets.redisPassword,
+      "--dir", redisData,
+      "--appendonly", "yes",
+      "--save", "",
+      "--daemonize", "no",
+      "--loglevel", "notice",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  sup.children.set("redis", child);
+  attachLogs(state, "redis", child, path.join(logsDir, "redis.log"));
+
+  child.on("exit", () => {
+    if (!sup.isShuttingDown()) state.services.redis = "error";
+  });
+
+  await waitForUnixSocket(redisSock, 15_000, sup.isShuttingDown);
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    try {
+      const ping = await runCommand(path.join(redisDir, "bin", "redis-cli"), [
+        "-s", redisSock,
+        "-a", secrets.redisPassword,
+        "--no-auth-warning",
+        "PING",
+      ]);
+      if (ping.stdout.trim() === "PONG") break;
+    } catch {
+      // Redis may still be loading AOF
+    }
+    await sleep(250);
+  }
+  state.ipc.redisSocketPath = redisSock;
+  state.services.redis = "ready";
+  pushLog(state, "redis", `Ready via AF_UNIX socket ${redisSock}`);
+}
+
+function buildClickHouseUsersXml(password: string): string {
+  return `<?xml version="1.0"?>
+<clickhouse>
+  <profiles>
+    <default>
+      <max_memory_usage>2147483648</max_memory_usage>
+      <load_balancing>random</load_balancing>
+      <async_insert_busy_timeout_ms>1000</async_insert_busy_timeout_ms>
+    </default>
+  </profiles>
+  <users>
+    <default>
+      <password>${password}</password>
+      <networks>
+        <ip>127.0.0.1</ip>
+        <ip>::1</ip>
+      </networks>
+      <profile>default</profile>
+      <quota>default</quota>
+      <access_management>1</access_management>
+    </default>
+  </users>
+  <quotas>
+    <default>
+      <interval>
+        <duration>3600</duration>
+        <queries>0</queries>
+        <errors>0</errors>
+        <result_rows>0</result_rows>
+        <read_rows>0</read_rows>
+        <execution_time>0</execution_time>
+      </interval>
+    </default>
+  </quotas>
+</clickhouse>
+`;
+}
+
+function buildClickHouseConfigXml(opts: {
+  chData: string;
+  chTmp: string;
+  chUserFiles: string;
+  chFormatSchemas: string;
+  chAccess: string;
+  chLogDir: string;
+  chCoordLog: string;
+  chCoordSnap: string;
+  usersXmlPath: string;
+  ports: Ports;
+  password: string;
+}): string {
+  const { ports } = opts;
+  return `<?xml version="1.0"?>
+<clickhouse>
+  <logger>
+    <level>warning</level>
+    <console>1</console>
+    <log>${path.join(opts.chLogDir, "clickhouse-server.log")}</log>
+    <errorlog>${path.join(opts.chLogDir, "clickhouse-server.err.log")}</errorlog>
+    <size>20M</size>
+    <count>2</count>
+  </logger>
+  <http_port>${ports.chHttp}</http_port>
+  <tcp_port>${ports.chNative}</tcp_port>
+  <interserver_http_host>127.0.0.1</interserver_http_host>
+  <interserver_http_port>${ports.chInterserver}</interserver_http_port>
+  <listen_host>127.0.0.1</listen_host>
+  <max_connections>128</max_connections>
+  <keep_alive_timeout>10</keep_alive_timeout>
+  <max_concurrent_queries>200</max_concurrent_queries>
+  <max_server_memory_usage_to_ram_ratio>0.4</max_server_memory_usage_to_ram_ratio>
+  <mark_cache_size>67108864</mark_cache_size>
+  <uncompressed_cache_size>0</uncompressed_cache_size>
+  <path>${opts.chData}/</path>
+  <tmp_path>${opts.chTmp}/</tmp_path>
+  <user_files_path>${opts.chUserFiles}/</user_files_path>
+  <format_schema_path>${opts.chFormatSchemas}/</format_schema_path>
+  <users_config>${opts.usersXmlPath}</users_config>
+  <default_profile>default</default_profile>
+  <default_database>default</default_database>
+  <timezone>UTC</timezone>
+  <mlock_executable>false</mlock_executable>
+  <keeper_server>
+    <tcp_port>${ports.chKeeper}</tcp_port>
+    <listen_host>127.0.0.1</listen_host>
+    <server_id>1</server_id>
+    <log_storage_path>${opts.chCoordLog}</log_storage_path>
+    <snapshot_storage_path>${opts.chCoordSnap}</snapshot_storage_path>
+    <coordination_settings>
+      <operation_timeout_ms>10000</operation_timeout_ms>
+      <session_timeout_ms>30000</session_timeout_ms>
+      <raft_logs_level>warning</raft_logs_level>
+    </coordination_settings>
+    <raft_configuration>
+      <server>
+        <id>1</id>
+        <hostname>127.0.0.1</hostname>
+        <port>${ports.chRaft}</port>
+      </server>
+    </raft_configuration>
+  </keeper_server>
+  <zookeeper>
+    <node>
+      <host>127.0.0.1</host>
+      <port>${ports.chKeeper}</port>
+    </node>
+  </zookeeper>
+  <distributed_ddl>
+    <path>/clickhouse/task_queue/ddl</path>
+  </distributed_ddl>
+  <macros>
+    <shard>01</shard>
+    <replica>replica-1</replica>
+    <cluster>oneuptime</cluster>
+  </macros>
+  <remote_servers>
+    <oneuptime>
+      <shard>
+        <internal_replication>true</internal_replication>
+        <replica>
+          <host>127.0.0.1</host>
+          <port>${ports.chNative}</port>
+          <user>default</user>
+          <password>${opts.password}</password>
+        </replica>
+      </shard>
+    </oneuptime>
+  </remote_servers>
+  <user_directories>
+    <users_xml>
+      <path>${opts.usersXmlPath}</path>
+    </users_xml>
+    <local_directory>
+      <path>${opts.chAccess}/</path>
+    </local_directory>
+  </user_directories>
+  <query_log remove="1" />
+  <trace_log remove="1" />
+  <text_log remove="1" />
+  <part_log remove="1" />
+  <metric_log remove="1" />
+  <asynchronous_metric_log remove="1" />
+  <asynchronous_insert_log remove="1" />
+  <error_log remove="1" />
+  <processors_profile_log remove="1" />
+  <query_views_log remove="1" />
+  <query_thread_log remove="1" />
+  <query_metric_log remove="1" />
+  <opentelemetry_span_log remove="1" />
+</clickhouse>
+`;
+}
+
+export async function startClickHouse(
+  clickhouseBin: string,
+  dataRoot: string,
+  ports: Ports,
+  secrets: Secrets,
+  logsDir: string,
+  state: StackState,
+  sup: ServiceSupervisor,
+): Promise<void> {
+  state.services.clickhouse = "starting";
+  const chData = path.join(dataRoot, "data", "clickhouse");
+  const dirs = {
+    chData,
+    chTmp: path.join(chData, "tmp"),
+    chUserFiles: path.join(chData, "user_files"),
+    chFormatSchemas: path.join(chData, "format_schemas"),
+    chAccess: path.join(chData, "access"),
+    chLogDir: path.join(chData, "log"),
+    chCoordLog: path.join(chData, "coordination", "log"),
+    chCoordSnap: path.join(chData, "coordination", "snapshots"),
+  };
+  for (const dir of Object.values(dirs)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const usersXmlPath = path.join(chData, "users.xml");
+  const configXmlPath = path.join(chData, "config.xml");
+  fs.writeFileSync(usersXmlPath, buildClickHouseUsersXml(secrets.chPassword), { mode: 0o600 });
+  fs.writeFileSync(
+    configXmlPath,
+    buildClickHouseConfigXml({ ...dirs, usersXmlPath, ports, password: secrets.chPassword }),
+    { mode: 0o600 },
+  );
+
+  const child = spawn(
+    clickhouseBin,
+    ["server", `--config-file=${configXmlPath}`],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  sup.children.set("clickhouse", child);
+  attachLogs(state, "clickhouse", child, path.join(logsDir, "clickhouse.log"));
+
+  let exitedEarly: number | null = null;
+  child.on("exit", (code) => {
+    exitedEarly = code ?? 1;
+    if (!sup.isShuttingDown()) state.services.clickhouse = "error";
+  });
+
+  await waitForHttpOk(
+    `http://127.0.0.1:${ports.chHttp}/ping`,
+    45_000,
+    sup.isShuttingDown,
+    () => {
+      if (exitedEarly !== null) {
+        throw new Error(`ClickHouse exited prematurely with code ${exitedEarly}`);
+      }
+    },
+  );
+
+  await new Promise<void>((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: ports.chHttp,
+        path: `/?query=${encodeURIComponent("CREATE DATABASE IF NOT EXISTS oneuptime")}`,
+        method: "POST",
+        headers: {
+          "X-ClickHouse-User": "default",
+          "X-ClickHouse-Key": secrets.chPassword,
+        },
+      },
+      (res) => {
+        let body = "";
+        res.on("data", (d: Buffer) => (body += d.toString("utf8")));
+        res.on("end", () => {
+          if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+            resolve();
+          } else {
+            reject(
+              new Error(`ClickHouse CREATE DATABASE failed (${res.statusCode}): ${body}`),
+            );
+          }
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+
+  state.services.clickhouse = "ready";
+  pushLog(state, "clickhouse", `Ready on 127.0.0.1:${ports.chHttp}`);
+}
+
+export async function startOneUptimeApp(
+  nodeBin: string,
+  oneuptimeDir: string,
+  ports: Ports,
+  secrets: Secrets,
+  publicHost: string,
+  logsDir: string,
+  state: StackState,
+  sup: ServiceSupervisor,
+): Promise<void> {
+  state.services.app = "starting";
+  const appDir = path.join(oneuptimeDir, "packages", "App");
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_ENV: "production",
+    PRODUCTION: "true",
+    ENVIRONMENT: "production",
+    ONEUPTIME_EDITION: "community",
+    IS_ENTERPRISE_EDITION: "false",
+    BILLING_ENABLED: "false",
+    APP_ROLE: "all",
+    ENABLED_FEATURES: "identity,notification,base-api,frontend,workers,telemetry",
+    BIND_HOST: "127.0.0.1",
+    APP_PORT: String(ports.app),
+    PORT: String(ports.app),
+    HOST: publicHost,
+    HTTP_PROTOCOL: "http",
+    SERVER_APP_HOSTNAME: "127.0.0.1",
+    DATABASE_HOST: "127.0.0.1",
+    DATABASE_UNIX_SOCKET_DIR: state.ipc.postgresSocketDir || "",
+    DATABASE_PORT: String(ports.pg),
+    DATABASE_USERNAME: "postgres",
+    DATABASE_PASSWORD: secrets.pgPassword,
+    DATABASE_NAME: "oneuptimedb",
+    VALKEY_HOST: "127.0.0.1",
+    VALKEY_PORT: String(ports.redis),
+    VALKEY_PASSWORD: secrets.redisPassword,
+    VALKEY_DB: "0",
+    REDIS_HOST: "127.0.0.1",
+    REDIS_PORT: String(ports.redis),
+    REDIS_UNIX_SOCKET: state.ipc.redisSocketPath || "",
+    REDIS_PASSWORD: secrets.redisPassword,
+    REDIS_DB: "0",
+    CLICKHOUSE_HOST: "127.0.0.1",
+    CLICKHOUSE_PORT: String(ports.chHttp),
+    CLICKHOUSE_USER: "default",
+    CLICKHOUSE_PASSWORD: secrets.chPassword,
+    CLICKHOUSE_DATABASE: "oneuptime",
+    CLICKHOUSE_IS_HOST_HTTPS: "false",
+    ONEUPTIME_SECRET: secrets.oneuptimeSecret,
+    ENCRYPTION_SECRET: secrets.encryptionSecret,
+    REGISTER_PROBE_KEY: secrets.registerProbeKey,
+    RUN_DATABASE_MIGRATIONS_ON_BOOT: "true",
+    DISABLE_TELEMETRY: "true",
+    DISABLE_TELEMETRY_INGESTION: "false",
+    DISABLE_UPDATE_CHECK: "true",
+    DISABLE_GRPC_SERVER: "true",
+    MQTT_INGEST_ENABLED: "false",
+    CAPTCHA_ENABLED: "false",
+    ALLOW_PRIVATE_NETWORK_WEBHOOKS: "true",
+    DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES: "false",
+    LOG_LEVEL: "INFO",
+    NODE_OPTIONS: "--max-old-space-size=1536",
+  };
+
+  const child = spawn(
+    nodeBin,
+    [
+      "--no-node-snapshot",
+      "--require",
+      "Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
+      "Index.js",
+    ],
+    { cwd: appDir, env, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  sup.children.set("app", child);
+  attachLogs(state, "app", child, path.join(logsDir, "app.log"));
+
+  let exitedEarly: number | null = null;
+  child.on("exit", (code) => {
+    exitedEarly = code ?? 1;
+    if (!sup.isShuttingDown()) state.services.app = "error";
+  });
+
+  await waitForHttpOk(
+    `http://127.0.0.1:${ports.app}/status/ready`,
+    240_000,
+    sup.isShuttingDown,
+    () => {
+      if (exitedEarly !== null) {
+        throw new Error(`OneUptime App exited prematurely with code ${exitedEarly}`);
+      }
+    },
+  );
+
+  state.appTargetPort = ports.app;
+  state.services.app = "ready";
+  pushLog(state, "app", `Ready on 127.0.0.1:${ports.app}`);
+}
+
+export async function startOneUptimeProbe(
+  nodeBin: string,
+  oneuptimeDir: string,
+  ports: Ports,
+  secrets: Secrets,
+  logsDir: string,
+  state: StackState,
+  sup: ServiceSupervisor,
+): Promise<void> {
+  state.services.probe = "starting";
+  const probeDir = path.join(oneuptimeDir, "packages", "Probe");
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_ENV: "production",
+    PRODUCTION: "true",
+    BIND_HOST: "127.0.0.1",
+    PORT: String(ports.probe),
+    ONEUPTIME_URL: `http://127.0.0.1:${ports.app}`,
+    PROBE_NAME: "Local Probe",
+    PROBE_DESCRIPTION: "Built-in OneUptime HTTP Monitoring Probe",
+    PROBE_KEY: secrets.probeKey,
+    REGISTER_PROBE_KEY: secrets.registerProbeKey,
+    PROBE_CORE_MONITORS_ONLY: "true",
+    PROBE_MONITORING_WORKERS: "2",
+    PROBE_MONITOR_FETCH_LIMIT: "20",
+    PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: "true",
+    PROBE_ALLOW_LOOPBACK_MONITORS: "true",
+    PROBE_SYSLOG_RECEIVER_ENABLED: "false",
+    PROBE_NETFLOW_RECEIVER_ENABLED: "false",
+    PROBE_SNMP_TRAP_RECEIVER_ENABLED: "false",
+    PROBE_PACKET_CAPTURE_ENABLED: "false",
+    BILLING_ENABLED: "false",
+    DISABLE_TELEMETRY: "true",
+    LOG_LEVEL: "INFO",
+    NODE_OPTIONS: "--max-old-space-size=512",
+  };
+
+  const child = spawn(
+    nodeBin,
+    [
+      "--no-node-snapshot",
+      "--require",
+      "Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
+      "Index.js",
+    ],
+    { cwd: probeDir, env, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  sup.children.set("probe", child);
+  attachLogs(state, "probe", child, path.join(logsDir, "probe.log"));
+
+  let exitedEarly: number | null = null;
+  child.on("exit", (code) => {
+    exitedEarly = code ?? 1;
+    if (!sup.isShuttingDown()) state.services.probe = "error";
+  });
+
+  await waitForHttpOk(
+    `http://127.0.0.1:${ports.probe}/status/ready`,
+    60_000,
+    sup.isShuttingDown,
+    () => {
+      if (exitedEarly !== null) {
+        throw new Error(`OneUptime Probe exited prematurely with code ${exitedEarly}`);
+      }
+    },
+  );
+
+  state.services.probe = "ready";
+  pushLog(state, "probe", `Ready on 127.0.0.1:${ports.probe}`);
+}
+
+export async function stopAllChildren(
+  children: Map<ServiceName, ChildProcess>,
+): Promise<void> {
+  const order: ServiceName[] = [
+    "testEndpoint",
+    "probe",
+    "app",
+    "clickhouse",
+    "redis",
+    "postgres",
+  ];
+  for (const name of order) {
+    const child = children.get(name);
+    if (!child || child.exitCode !== null) continue;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+  }
+
+  const deadline = Date.now() + 2200;
+  while (Date.now() < deadline) {
+    if ([...children.values()].every((c) => c.exitCode !== null)) break;
+    await sleep(100);
+  }
+
+  for (const child of children.values()) {
+    if (child.exitCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }
+  }
+}

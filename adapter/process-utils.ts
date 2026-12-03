@@ -1,0 +1,319 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import type { Ports, Secrets, StackState } from "./types";
+
+const MAX_LOG_LINES = 160;
+const MAX_LINE_CHARS = 400;
+const LINUX_UNIX_SOCKET_MAX_BYTES = 104;
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function pushLog(state: StackState, tag: string, line: string): void {
+  const cleaned = line.replace(/\r/g, "").trimEnd();
+  if (!cleaned) return;
+  const entry = `[${tag}] ${cleaned}`;
+  state.logs.push(entry);
+  if (state.logs.length > MAX_LOG_LINES) {
+    state.logs.splice(0, state.logs.length - MAX_LOG_LINES);
+  }
+  console.log(entry);
+}
+
+export function attachLogs(
+  state: StackState,
+  tag: string,
+  child: ChildProcess,
+  logFile?: string,
+): void {
+  const stream = logFile ? fs.createWriteStream(logFile, { flags: "a" }) : null;
+  const handle = (chunk: Buffer): void => {
+    const text = chunk.toString("utf8");
+    stream?.write(text);
+    for (const line of text.split("\n")) {
+      if (line.trim()) {
+        pushLog(state, tag, line.slice(0, MAX_LINE_CHARS));
+      }
+    }
+  };
+  child.stdout?.on("data", handle);
+  child.stderr?.on("data", handle);
+  child.on("close", () => {
+    stream?.end();
+  });
+}
+
+export function runCommand(
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      ...opts,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (d: Buffer) => {
+      stdout += d.toString("utf8");
+    });
+    child.stderr?.on("data", (d: Buffer) => {
+      stderr += d.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve({ stdout, stderr });
+      } else {
+        reject(
+          new Error(
+            `Command failed (${code}): ${cmd} ${args.join(" ")}\n${stderr || stdout}`,
+          ),
+        );
+      }
+    });
+  });
+}
+
+/**
+ * Prefer $ACDE_APP_SOCKETS for native AF_UNIX sockets (per Dopame OS spec),
+ * falling back to a short /tmp directory if unset or if sun_path would exceed Linux's 108-byte limit.
+ */
+export function resolveIpcSocketDir(dataRoot: string): string {
+  const acdeSockDir = process.env.ACDE_APP_SOCKETS?.trim();
+  if (
+    acdeSockDir &&
+    Buffer.byteLength(path.join(acdeSockDir, ".s.PGSQL.65535")) <=
+      LINUX_UNIX_SOCKET_MAX_BYTES
+  ) {
+    fs.mkdirSync(acdeSockDir, { recursive: true, mode: 0o700 });
+    return acdeSockDir;
+  }
+  const shortHash = crypto
+    .createHash("sha1")
+    .update(dataRoot)
+    .digest("hex")
+    .slice(0, 10);
+  const fallback = path.join(os.tmpdir(), `ou-sock-${shortHash}`);
+  fs.mkdirSync(fallback, { recursive: true, mode: 0o700 });
+  return fallback;
+}
+
+export function loadOrCreateSecrets(dataRoot: string): Secrets {
+  const secretsPath = path.join(dataRoot, "secrets.json");
+  if (fs.existsSync(secretsPath)) {
+    try {
+      const parsed = JSON.parse(
+        fs.readFileSync(secretsPath, "utf8"),
+      ) as Partial<Secrets>;
+      if (
+        parsed.oneuptimeSecret &&
+        parsed.encryptionSecret &&
+        parsed.pgPassword &&
+        parsed.redisPassword &&
+        parsed.chPassword &&
+        parsed.registerProbeKey &&
+        parsed.probeKey
+      ) {
+        return parsed as Secrets;
+      }
+    } catch {
+      // Regenerate below if secrets.json is corrupted
+    }
+  }
+  const hex = (bytes: number): string => crypto.randomBytes(bytes).toString("hex");
+  const secrets: Secrets = {
+    oneuptimeSecret: hex(32),
+    encryptionSecret: hex(32),
+    pgPassword: hex(16),
+    redisPassword: hex(16),
+    chPassword: hex(16),
+    registerProbeKey: hex(24),
+    probeKey: hex(24),
+  };
+  fs.mkdirSync(dataRoot, { recursive: true });
+  fs.writeFileSync(secretsPath, `${JSON.stringify(secrets, null, 2)}\n`, {
+    mode: 0o600,
+  });
+  return secrets;
+}
+
+/**
+ * Allocate 10 free loopback TCP ports via an unpatched child Node process
+ * (server.ts runs under acde-listen.js which turns net.Server.listen into unix sockets).
+ */
+export async function allocateFreePorts(nodeBin: string): Promise<Ports> {
+  const script = `
+const net = require("node:net");
+function getPort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.unref();
+    s.on("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      resolve({ server: s, port: s.address().port });
+    });
+  });
+}
+(async () => {
+  const held = [];
+  for (let i = 0; i < 10; i++) held.push(await getPort());
+  const ports = held.map((h) => h.port);
+  await Promise.all(held.map((h) => new Promise((r) => h.server.close(r))));
+  process.stdout.write(JSON.stringify(ports));
+})();
+`;
+  const { stdout } = await runCommand(nodeBin, ["-e", script]);
+  const [
+    pg,
+    redis,
+    chHttp,
+    chNative,
+    chKeeper,
+    chRaft,
+    chInterserver,
+    app,
+    probe,
+    testEndpoint,
+  ] = JSON.parse(stdout) as number[];
+  return {
+    pg,
+    redis,
+    chHttp,
+    chNative,
+    chKeeper,
+    chRaft,
+    chInterserver,
+    app,
+    probe,
+    testEndpoint,
+  };
+}
+
+export function waitForUnixSocket(
+  socketPath: string,
+  timeoutMs: number,
+  isShuttingDown: () => boolean,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve, reject) => {
+    const attempt = (): void => {
+      if (isShuttingDown()) {
+        reject(new Error("Shutting down"));
+        return;
+      }
+      if (!fs.existsSync(socketPath)) {
+        if (Date.now() > deadline) {
+          reject(new Error(`Timed out waiting for unix socket ${socketPath}`));
+        } else {
+          setTimeout(attempt, 200);
+        }
+        return;
+      }
+      const sock = net.connect(socketPath);
+      sock.once("connect", () => {
+        sock.destroy();
+        resolve();
+      });
+      sock.once("error", () => {
+        sock.destroy();
+        if (Date.now() > deadline) {
+          reject(new Error(`Timed out connecting to unix socket ${socketPath}`));
+        } else {
+          setTimeout(attempt, 200);
+        }
+      });
+    };
+    attempt();
+  });
+}
+
+export async function waitForHttpOk(
+  url: string,
+  timeoutMs: number,
+  isShuttingDown: () => boolean,
+  checkAlive?: () => void,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isShuttingDown()) {
+      throw new Error("Shutting down");
+    }
+    checkAlive?.();
+    const ok = await new Promise<boolean>((resolve) => {
+      const req = http.get(url, { timeout: 2500 }, (res) => {
+        res.resume();
+        resolve(
+          res.statusCode !== undefined &&
+            res.statusCode >= 200 &&
+            res.statusCode < 300,
+        );
+      });
+      req.on("error", () => resolve(false));
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(false);
+      });
+    });
+    if (ok) return;
+    await sleep(400);
+  }
+  throw new Error(`Timed out waiting for HTTP 2xx at ${url}`);
+}
+
+export function readRequestBody(
+  req: http.IncomingMessage,
+  maxBytes = 1024 * 1024,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("Request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+export function getDirSizeBytes(dir: string): number {
+  let total = 0;
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        total += getDirSizeBytes(full);
+      } else if (entry.isFile()) {
+        total += fs.statSync(full).size;
+      }
+    }
+  } catch {
+    // Ignore transient files removed during traversal
+  }
+  return total;
+}
+
+export function sendJson(
+  res: http.ServerResponse,
+  statusCode: number,
+  payload: unknown,
+): void {
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+  });
+  res.end(JSON.stringify(payload));
+}

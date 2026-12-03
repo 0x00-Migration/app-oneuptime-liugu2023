@@ -26,8 +26,8 @@
 8. **`oneuptime/packages/Probe/Index.ts`**：新增 `PROBE_CORE_MONITORS_ONLY=true` 开关，单机模式下仅运行核心监控与探针心跳任务（`AliveJob`、`FetchMonitorList`、`FetchMonitorTestList`），跳过 VMware/OpenStack/XCP-ng/StorageArray/NetworkDevice/PacketCapture/SNMP 等非核心重型轮询，避免后台 cron 争用事件循环。
 9. **`oneuptime/packages/Common/Server/Utils/VM/VMRunner.ts`、`Common/package.json`、`Probe/package.json`**：将 `isolated-vm` 改为按需懒加载并移除原生可选依赖 `msnodesqlv8`，避免构建阶段 C++ V8 ABI 编译失败。
 10. **ACDE 适配层与构建打包**：
-   - `server.ts`：统一编排入口（固定适配 `acdev 1.2.3`，运行在 Bun/Node 下，由 `acde-listen.js` 将 `listen(3000)` 映射至 `$ACDE_APP_SOCKETS/3000.sock`），首次启动离线解压随包服务至 `$ACDE_APP_DATA/runtime/<buildId>/`、随机密钥持久化（`$ACDE_APP_DATA/secrets.json`）、统一拉起全部服务、Nginx 等价路由重写（`/identity`、`/status-page-api/` 等）与 WebSocket（`/realtime`）反向代理，退出时随 `SIGTERM`/`SIGINT` 按序优雅关闭全部子进程。
-   - `desktop-bar.ts`：为无地址栏的 ACDE 窗口注入语义化顶栏导航条（`Back`、`Dashboard`、`Open Link` 分享链接入口）、同源 `_blank` 链接窗口内打开以及 4 个内置新功能面板。
+   - `server.ts` + `adapter/`（`types.ts`、`process-utils.ts`、`services.ts`、`proxy.ts`、`api-handlers.ts`）：统一编排入口（固定适配 `acdev 1.2.3`，运行在 Bun/Node 下，由 `acde-listen.js` 将 `listen(3000)` 映射至 `$ACDE_APP_SOCKETS/3000.sock`），首次启动离线解压随包服务至 `$ACDE_APP_DATA/runtime/<buildId>/`、随机密钥持久化（`$ACDE_APP_DATA/secrets.json`）、统一拉起全部服务、Nginx 等价路由重写（`/identity`、`/status-page-api/` 等）与 WebSocket（`/realtime`）反向代理，退出时随 `SIGTERM`/`SIGINT` 按序优雅关闭全部子进程。
+   - `adapter/desktop-bar.ts` 与 `adapter/actions-bridge.ts`：为无地址栏的 ACDE 窗口注入语义化顶栏导航条（`Back`、`Dashboard`、`Open Link` 分享链接入口）、同源 `_blank` 链接窗口内打开、4 个内置新功能面板，以及 `acde:actions` 总管调用桥接注册。
    - `scripts/prepare-binaries.mjs` 与 `scripts/build-all.mjs`：在 `bun install --frozen-lockfile` 的 `postinstall` 阶段构建精简版 OneUptime 前后端并随包打入 Linux x86_64 数据库与运行时压缩包（通过 `acde.config.jsonc` 的 `backend.files: ["runtime-bundle/_oneuptime_bundle"]` 原样拷入 `.acde/backend/runtime-bundle/_oneuptime_bundle/`）。
 
 ---
@@ -140,7 +140,7 @@ acdev build
 
 ## 新功能
 
-以下 4 项功能为 Dopame OS 版新增，全部集成在窗口顶栏（`desktop-bar.ts` + `server.ts`），无外部依赖：
+以下 4 项功能为 Dopame OS 版新增，全部集成在窗口顶栏（`adapter/desktop-bar.ts` + `adapter/api-handlers.ts`），无外部依赖：
 
 1. **内置可控 HTTP 测试靶机（`Test Endpoint`）**
    - **用途**：在应用内自带一个可控的本地 HTTP 测试接口（`http://127.0.0.1:<port>/health`），无需额外部署测试服务即可直接演练 HTTP 监控、延迟告警与故障自动创建。
@@ -164,9 +164,9 @@ acdev build
 - **总管能操作**：
   - 顶栏与全部内置功能面板均采用原生语义化标签（`<header role="banner" aria-label="OneUptime Desktop Navigation">`、`<button>`、`<a href>`、`<label for>`、`<input>`、`<select>`、`role="dialog" aria-modal="true" aria-labelledby`、`aria-live="polite"` 状态文案），所有按钮与输入框均有明确可读名称，无 `div` 模拟按钮。
   - 启动页使用 `<main aria-live="polite">` 与 `role="alert"` 明确以文字展示各服务启动状态与错误原因。
-  - `desktop-bar.ts` 通过 `MutationObserver` 自动为 OneUptime 原页面中缺失可读文字与 `aria-label` 的纯图标按钮补齐语义标签（从 `title`、`data-testid`、`name` 或 `<svg><title>` 提取），并接管同源 `_blank` 状态页链接为同窗口跳转，使总管 AI 仅靠语义元素即可顺序完成注册登录、建监控、触发故障与查看状态页全流程。
+  - `adapter/desktop-bar.ts` 通过 `MutationObserver` 自动为 OneUptime 原页面中缺失可读文字与 `aria-label` 的纯图标按钮补齐语义标签（从 `title`、`data-testid`、`name` 或 `<svg><title>` 提取），并接管同源 `_blank` 状态页链接为同窗口跳转，使总管 AI 仅靠语义元素即可顺序完成注册登录、建监控、触发故障与查看状态页全流程。
 - **总管能调用（`acde.config.jsonc` `actions` + `acde:actions`）**：
-  - 应用在 `acde.config.jsonc` 的 `actions` 中声明了 **5 个功能**（覆盖 HTTP 监控创建、失败自动建故障演练、状态页创建与监控挂载、实时巡检报告、即时 HTTP 探测），并由所有页面及启动页加载的 `/__acde/actions-bridge.mjs`（`actions-bridge.ts`）通过 `acde:actions` 注册对应处理函数（支持 `call.signal` 取消、`call.progress` 进度汇报、严格入参校验及 `{ ok: true, output }` / `{ error: { code, message } }` 规范返回）：
+  - 应用在 `acde.config.jsonc` 的 `actions` 中声明了 **5 个功能**（覆盖 HTTP 监控创建、失败自动建故障演练、状态页创建与监控挂载、实时巡检报告、即时 HTTP 探测），并由所有页面及启动页加载的 `/__acde/actions-bridge.mjs`（`adapter/actions-bridge.ts`）通过 `acde:actions` 注册对应处理函数（支持 `call.signal` 取消、`call.progress` 进度汇报、严格入参校验及 `{ ok: true, output }` / `{ error: { code, message } }` 规范返回）：
     1. **`create_http_monitor`**：新建 HTTP(API) 监控并默认开启失败自动建故障（参数：`name`、`url?`、`method?`、`projectId?`、`monitoringInterval?`、`createIncidentOnFailure?`；留空 `url` 自动使用内置测试接口，留空 `projectId` 自动选用或创建默认项目）。
     2. **`create_status_page`**：新建状态页并自动挂载指定监控或项目全部监控（参数：`name`、`description?`、`projectId?`、`monitorIds?`、`isPublic?`、`openInWindow?`；返回 `statusPageId`、`/status-page/<id>` 路径和已挂载监控数）。
     3. **`set_test_endpoint_mode`**：控制内置本地 HTTP 测试接口响应状态码与延迟（参数：`statusCode`、`delayMs?`、`resetHits?`；可一键切为 `500` 模拟接口故障触发自动建故障，或切回 `200` 恢复）。

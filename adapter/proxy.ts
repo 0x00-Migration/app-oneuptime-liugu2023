@@ -1,0 +1,292 @@
+import http from "node:http";
+import net from "node:net";
+import { pushLog } from "./process-utils";
+import type { StackState } from "./types";
+
+const ROUTE_PREFIX_REWRITES: ReadonlyArray<readonly [string, string]> = [
+  ["/status-page-api/", "/api/status-page/"],
+  ["/status-page-sso-api/", "/api/identity/status-page-sso/"],
+  ["/status-page-oidc-api/", "/api/identity/status-page-oidc/"],
+  ["/status-page-identity-api/", "/api/identity/status-page/"],
+  ["/public-dashboard-api/", "/api/dashboard/"],
+  ["/l/", "/api/short-link/redirect-to-shortlink/"],
+];
+
+const ROUTE_SEGMENT_REWRITES: ReadonlyArray<readonly [string, string]> = [
+  ["/identity", "/api/identity"],
+  ["/notification", "/api/notification"],
+  ["/workers", "/api/workers"],
+  ["/heartbeat", "/incoming-request"],
+];
+
+/**
+ * Replicate OneUptime's Nginx route rewrites in-process so no standalone Nginx service is needed.
+ */
+export function rewritePathForApp(rawUrl: string): string {
+  const qIdx = rawUrl.indexOf("?");
+  const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+  const query = qIdx === -1 ? "" : rawUrl.slice(qIdx);
+
+  let rewritten = pathname;
+  for (const [from, to] of ROUTE_PREFIX_REWRITES) {
+    if (pathname.startsWith(from)) {
+      rewritten = to + pathname.slice(from.length);
+      return rewritten + query;
+    }
+  }
+  for (const [from, to] of ROUTE_SEGMENT_REWRITES) {
+    if (pathname === from || pathname.startsWith(`${from}/`)) {
+      rewritten = to + pathname.slice(from.length);
+      return rewritten + query;
+    }
+  }
+  if (
+    (pathname === "/file" || pathname.startsWith("/file/")) &&
+    !pathname.startsWith("/files/")
+  ) {
+    rewritten = `/api/file${pathname.slice("/file".length)}`;
+  }
+
+  return rewritten + query;
+}
+
+export function renderLoadingHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Starting OneUptime...</title>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #0f172a; color: #e2e8f0; padding: 24px;
+    }
+    .card {
+      width: 100%; max-width: 560px; background: #1e293b; border: 1px solid #334155;
+      border-radius: 14px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.35);
+    }
+    h1 { margin: 0 0 6px; font-size: 22px; font-weight: 600; color: #f8fafc; }
+    .sub { margin: 0 0 20px; font-size: 14px; color: #94a3b8; }
+    .list { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 10px; }
+    .item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 14px; border-radius: 8px; background: #0f172a; border: 1px solid #334155;
+      font-size: 14px;
+    }
+    .badge {
+      font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px;
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .pending { background: #334155; color: #cbd5e1; }
+    .starting { background: #1d4ed8; color: #dbeafe; }
+    .ready { background: #15803d; color: #dcfce7; }
+    .error { background: #b91c1c; color: #fee2e2; }
+    .errbox {
+      display: none; margin-top: 12px; padding: 12px; border-radius: 8px;
+      background: #450a0a; border: 1px solid #dc2626; color: #fecaca;
+      font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap;
+      max-height: 180px; overflow: auto;
+    }
+    .logs {
+      margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: #020617;
+      border: 1px solid #1e293b; color: #94a3b8; font-family: ui-monospace, monospace;
+      font-size: 11px; line-height: 1.45; max-height: 150px; overflow: auto;
+      white-space: pre-wrap; word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <main class="card" aria-live="polite">
+    <h1>OneUptime</h1>
+    <p class="sub" id="phase">Starting local observability stack...</p>
+    <ul class="list" aria-label="Bundled services startup status">
+      <li class="item"><span>PostgreSQL (AF_UNIX)</span><span class="badge pending" id="s-postgres">pending</span></li>
+      <li class="item"><span>Redis (AF_UNIX)</span><span class="badge pending" id="s-redis">pending</span></li>
+      <li class="item"><span>ClickHouse (127.0.0.1)</span><span class="badge pending" id="s-clickhouse">pending</span></li>
+      <li class="item"><span>OneUptime App &amp; Workers</span><span class="badge pending" id="s-app">pending</span></li>
+      <li class="item"><span>HTTP Monitoring Probe</span><span class="badge pending" id="s-probe">pending</span></li>
+    </ul>
+    <div class="errbox" id="errbox" role="alert"></div>
+    <div class="logs" id="logs">Waiting for services...</div>
+  </main>
+  <script>
+    async function poll() {
+      try {
+        const res = await fetch('/__acde/status', { cache: 'no-store' });
+        const data = await res.json();
+        document.getElementById('phase').textContent = data.phase || 'Starting...';
+        for (const [k, v] of Object.entries(data.services || {})) {
+          const el = document.getElementById('s-' + k);
+          if (el) {
+            el.textContent = v;
+            el.className = 'badge ' + v;
+          }
+        }
+        if (data.error) {
+          const box = document.getElementById('errbox');
+          box.style.display = 'block';
+          box.textContent = data.error;
+        }
+        if (Array.isArray(data.logs) && data.logs.length) {
+          const logsEl = document.getElementById('logs');
+          logsEl.textContent = data.logs.slice(-15).join('\\n');
+          logsEl.scrollTop = logsEl.scrollHeight;
+        }
+        if (data.ready) {
+          window.location.replace('/accounts');
+          return;
+        }
+      } catch (e) {}
+      setTimeout(poll, 1000);
+    }
+    poll();
+  </script>
+  <script type="module" src="/__acde/actions-bridge.mjs"></script>
+</body>
+</html>`;
+}
+
+export function proxyHttpRequest(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  state: StackState,
+  publicHost: string,
+): void {
+  const rawUrl = req.url || "/";
+  if (rawUrl === "/" || rawUrl === "/index.html") {
+    res.writeHead(302, { Location: "/accounts" });
+    res.end();
+    return;
+  }
+
+  const targetPort = state.appTargetPort;
+  if (!targetPort) {
+    res.writeHead(503, { "Content-Type": "text/plain" });
+    res.end("OneUptime is starting...");
+    return;
+  }
+
+  const targetPath = rewritePathForApp(rawUrl);
+  const headers: http.OutgoingHttpHeaders = { ...req.headers };
+  headers.host = publicHost;
+  headers["x-forwarded-host"] = publicHost;
+  headers["x-forwarded-proto"] = "http";
+  headers["x-real-ip"] = req.socket.remoteAddress || "127.0.0.1";
+
+  const wantsHtml =
+    req.method === "GET" &&
+    typeof req.headers.accept === "string" &&
+    req.headers.accept.includes("text/html");
+  if (wantsHtml) {
+    headers["accept-encoding"] = "identity";
+  }
+
+  const proxyReq = http.request(
+    {
+      hostname: "127.0.0.1",
+      port: targetPort,
+      path: targetPath,
+      method: req.method,
+      headers,
+    },
+    (proxyRes) => {
+      const respHeaders: http.IncomingHttpHeaders = { ...proxyRes.headers };
+      if (typeof respHeaders.location === "string") {
+        respHeaders.location = respHeaders.location.replace(
+          new RegExp(`^http://127\\.0\\.0\\.1:${targetPort}(?=/|$)`),
+          `http://${publicHost}`,
+        );
+      }
+
+      const contentType = String(respHeaders["content-type"] || "");
+      const contentEncoding = String(respHeaders["content-encoding"] || "");
+      const isHtmlPage =
+        req.method === "GET" &&
+        contentType.includes("text/html") &&
+        !contentEncoding &&
+        (proxyRes.statusCode === 200 || proxyRes.statusCode === 404);
+
+      if (isHtmlPage) {
+        const chunks: Buffer[] = [];
+        proxyRes.on("data", (c: Buffer) => chunks.push(c));
+        proxyRes.on("error", () => {
+          if (!res.headersSent) {
+            res.writeHead(502, { "Content-Type": "text/plain" });
+          }
+          res.end("Bad Gateway");
+        });
+        proxyRes.on("end", () => {
+          let html = Buffer.concat(chunks).toString("utf8");
+          const injected =
+            '<script src="/__acde/desktop-bar.js" defer></script>' +
+            '<script type="module" src="/__acde/actions-bridge.mjs"></script>';
+          html = html.includes("</body>")
+            ? html.replace("</body>", `${injected}</body>`)
+            : html + injected;
+          const outBuf = Buffer.from(html, "utf8");
+          delete respHeaders["content-length"];
+          respHeaders["content-length"] = String(outBuf.length);
+          res.writeHead(proxyRes.statusCode || 200, respHeaders);
+          res.end(outBuf);
+        });
+        return;
+      }
+
+      res.writeHead(proxyRes.statusCode || 502, respHeaders);
+      proxyRes.pipe(res);
+    },
+  );
+
+  proxyReq.on("error", (err) => {
+    pushLog(state, "proxy", `HTTP proxy error for ${rawUrl}: ${err.message}`);
+    if (!res.headersSent) {
+      res.writeHead(502, { "Content-Type": "text/plain" });
+    }
+    res.end("Bad Gateway");
+  });
+
+  req.on("aborted", () => proxyReq.destroy());
+  req.pipe(proxyReq);
+}
+
+export function proxyUpgrade(
+  req: http.IncomingMessage,
+  socket: net.Socket,
+  head: Buffer,
+  state: StackState,
+  publicHost: string,
+): void {
+  const targetPort = state.appTargetPort;
+  if (!targetPort) {
+    socket.destroy();
+    return;
+  }
+
+  const targetPath = rewritePathForApp(req.url || "/");
+  const upstream = net.connect(targetPort, "127.0.0.1", () => {
+    const rawHeaders: string[] = [];
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      const k = req.rawHeaders[i]!;
+      const v = req.rawHeaders[i + 1]!;
+      rawHeaders.push(k.toLowerCase() === "host" ? `Host: ${publicHost}` : `${k}: ${v}`);
+    }
+    rawHeaders.push(`X-Forwarded-Host: ${publicHost}`);
+    rawHeaders.push("X-Forwarded-Proto: http");
+    const handshake =
+      `${req.method || "GET"} ${targetPath} HTTP/${req.httpVersion}\r\n` +
+      `${rawHeaders.join("\r\n")}\r\n\r\n`;
+    upstream.write(handshake);
+    if (head.length > 0) {
+      upstream.write(head);
+    }
+    upstream.pipe(socket);
+    socket.pipe(upstream);
+  });
+
+  upstream.on("error", () => socket.destroy());
+  socket.on("error", () => upstream.destroy());
+}
