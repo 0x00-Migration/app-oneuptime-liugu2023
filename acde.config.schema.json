@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "http://gitea.dopamine/AC/acdev/npm/templates/config.schema.json",
+  "$id": "https://github.com/0x00-Community/acdev/npm/templates/config.schema.json",
   "title": "acde.config.jsonc",
   "description": "An acde project's configuration: a window app (type app) or a desktop (type desktop); acdev build turns it into the package's package.json manifest",
   "oneOf": [
@@ -59,7 +59,7 @@
             "cra",
             "script"
           ],
-          "description": "How to build: auto (default) recognizes the framework from the dependencies (Next.js, Nuxt, SvelteKit, Astro, React Router, Remix, Angular, Vite, Create React App, or package.json's build script) and uses its own build; none uses acdev's bundler (Bun.build, the entry is HTML or a module)"
+          "description": "Framework used to check the project. For a framework build, pass prebuilt browser assets to acdev build --web-root."
         },
         "capabilities": {
           "type": "object",
@@ -212,6 +212,16 @@
             }
           }
         },
+        "lifecycle": {
+          "$ref": "#/$defs/lifecycle"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/action"
+          },
+          "description": "Declared operations of the app (acde.apps[].actions)"
+        },
         "mimeTypes": {
           "type": "array",
           "items": {
@@ -247,12 +257,24 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 65535
+                },
+                "lifetime": { "enum": ["window", "app", "self"] },
+                "env": {
+                  "type": "object",
+                  "additionalProperties": { "type": "string" }
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "files and directories, relative to the project, that acdev build copies into the backend at the same relative paths"
                 }
               },
               "additionalProperties": false
             }
           ],
-          "description": "false: no backend; by default server.ts and the like are looked for"
+          "description": "An acde backend module and its files. Set false to disable automatic server discovery."
         }
       },
       "required": [
@@ -515,6 +537,16 @@
                   }
                 }
               },
+              "lifecycle": {
+                "$ref": "#/$defs/lifecycle"
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/action"
+                },
+                "description": "Declared operations of the app (acde.apps[].actions)"
+              },
               "mimeTypes": {
                 "type": "array",
                 "items": {
@@ -550,12 +582,24 @@
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 65535
+                      },
+                      "lifetime": { "enum": ["window", "app", "self"] },
+                      "env": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" }
+                      },
+                      "files": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "files and directories, relative to the project, that acdev build copies into the backend at the same relative paths"
                       }
                     },
                     "additionalProperties": false
                   }
                 ],
-                "description": "false: no backend; by default server.ts and the like are looked for"
+                "description": "An acde backend module and its files. Set false to disable automatic server discovery."
               }
             },
             "required": [
@@ -573,6 +617,107 @@
     }
   ],
   "$defs": {
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How the system may suspend and end the app (both false by default)",
+      "properties": {
+        "suspendable": {
+          "type": "boolean",
+          "description": "When the system suspends the app it may freeze it (no code runs until it resumes); without it the app is only slowed down. The page gets acde:window suspend and resume either way"
+        },
+        "endsAnytime": {
+          "type": "boolean",
+          "description": "The system may end the app without asking, for example to free memory"
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "description",
+        "inputSchema"
+      ],
+      "description": "An operation agents and the system can ask of the app (apps.operate), shaped like a plugin tool; the page answers it with acde:actions handle(name, handler)",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "description": "Lower case letters, digits, _ and -, at most 64, unique in the app"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What it does, for the agent that chooses it"
+        },
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "object"
+            }
+          },
+          "description": "A JSON schema of an object ({\"type\": \"object\", ...})"
+        },
+        "outputSchema": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "object"
+            }
+          },
+          "description": "A JSON schema of an object ({\"type\": \"object\", ...})"
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "readOnly": {
+              "type": "boolean",
+              "description": "It changes nothing (counts only for apps in the system package)"
+            },
+            "destructive": {
+              "type": "boolean",
+              "description": "It deletes or overwrites; review is stricter"
+            },
+            "toolRisk": {
+              "enum": [
+                "readOnly",
+                "risky",
+                "destructive"
+              ],
+              "description": "The review tier; it can only raise the tier the system sets"
+            }
+          }
+        },
+        "longRunning": {
+          "type": "boolean",
+          "description": "It answers pending first, then progress and the result, and can be cancelled"
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "The kind of object it acts on"
+        }
+      }
+    },
     "icon": {
       "type": "string",
       "minLength": 1,

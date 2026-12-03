@@ -165,8 +165,21 @@ acdev build
   - 顶栏与全部内置功能面板均采用原生语义化标签（`<header role="banner" aria-label="OneUptime Desktop Navigation">`、`<button>`、`<a href>`、`<label for>`、`<input>`、`<select>`、`role="dialog" aria-modal="true" aria-labelledby`、`aria-live="polite"` 状态文案），所有按钮与输入框均有明确可读名称，无 `div` 模拟按钮。
   - 启动页使用 `<main aria-live="polite">` 与 `role="alert"` 明确以文字展示各服务启动状态与错误原因。
   - `desktop-bar.ts` 通过 `MutationObserver` 自动为 OneUptime 原页面中缺失可读文字与 `aria-label` 的纯图标按钮补齐语义标签（从 `title`、`data-testid`、`name` 或 `<svg><title>` 提取），并接管同源 `_blank` 状态页链接为同窗口跳转，使总管 AI 仅靠语义元素即可顺序完成注册登录、建监控、触发故障与查看状态页全流程。
-- **总管能调用**：
-  - 当前 `.github/workflows/check.yml` 锁定 `ACDEV_VERSION: 0.1.3`，其 `acde.config.schema.json` 尚未支持 `actions` 字段（`additionalProperties: false`）。待官方发布包含 `actions` / `acde:actions` 的下一版 `acdev` 后，即可直接对接已就绪的后端接口声明核心调用能力（例如：`simulate_endpoint_failure`、`run_quick_probe`、`export_observability_report`、`get_stack_health`）。
+- **总管能调用（`acde.config.jsonc` `actions` + `acde:actions`）**：
+  - 应用在 `acde.config.jsonc` 的 `actions` 中声明了 **5 个功能**（覆盖 HTTP 监控创建、失败自动建故障演练、状态页创建与监控挂载、实时巡检报告、即时 HTTP 探测），并由所有页面及启动页加载的 `/__acde/actions-bridge.mjs`（`actions-bridge.ts`）通过 `acde:actions` 注册对应处理函数（支持 `call.signal` 取消、`call.progress` 进度汇报、严格入参校验及 `{ ok: true, output }` / `{ error: { code, message } }` 规范返回）：
+    1. **`create_http_monitor`**：新建 HTTP(API) 监控并默认开启失败自动建故障（参数：`name`、`url?`、`method?`、`projectId?`、`monitoringInterval?`、`createIncidentOnFailure?`；留空 `url` 自动使用内置测试接口，留空 `projectId` 自动选用或创建默认项目）。
+    2. **`create_status_page`**：新建状态页并自动挂载指定监控或项目全部监控（参数：`name`、`description?`、`projectId?`、`monitorIds?`、`isPublic?`、`openInWindow?`；返回 `statusPageId`、`/status-page/<id>` 路径和已挂载监控数）。
+    3. **`set_test_endpoint_mode`**：控制内置本地 HTTP 测试接口响应状态码与延迟（参数：`statusCode`、`delayMs?`、`resetHits?`；可一键切为 `500` 模拟接口故障触发自动建故障，或切回 `200` 恢复）。
+    4. **`get_observability_report`**（只读 `readOnly`）：查询项目、监控最新状态、自动创建的故障列表、状态页列表与 Markdown/JSON 运维简报（参数：`projectId?`）。
+    5. **`run_quick_probe`**（只读 `readOnly`）：对目标 HTTP/HTTPS 接口发起即时探测，返回状态码、延迟（ms）、响应头与响应体预览（参数：`url?`、`method?`）。
+  - 本地调试示例（`acdev 2.0.7+`）：
+    ```bash
+    acdev action oneuptime create_http_monitor '{"name":"Test API Monitor"}'
+    acdev action oneuptime create_status_page '{"name":"Main Status Page","openInWindow":true}'
+    acdev action oneuptime set_test_endpoint_mode '{"statusCode":500}'
+    acdev action oneuptime get_observability_report '{}'
+    acdev action oneuptime run_quick_probe '{}'
+    ```
 
 ---
 

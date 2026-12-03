@@ -481,6 +481,40 @@ function sleep(ms) {
     `[E2E] PASS: Export Report OK — summary=${JSON.stringify(rep.json.summary)}`,
   );
 
+  // Step 14: Verify acde:actions bridge module & agent-callable backend action endpoints
+  const bridgeRes = await reqUnix("GET", "/__acde/actions-bridge.mjs");
+  if (
+    bridgeRes.status !== 200 ||
+    !bridgeRes.text.includes("create_http_monitor") ||
+    !bridgeRes.text.includes("create_status_page") ||
+    !bridgeRes.text.includes("set_test_endpoint_mode") ||
+    !bridgeRes.text.includes("get_observability_report") ||
+    !bridgeRes.text.includes("run_quick_probe")
+  ) {
+    throw new Error(`/__acde/actions-bridge.mjs failed (${bridgeRes.status})`);
+  }
+  const actMon = await reqUnix(
+    "POST",
+    "/__acde/actions/create-http-monitor",
+    { name: "Action Created Monitor", createIncidentOnFailure: true },
+    { Cookie: cookie },
+  );
+  if (actMon.status !== 200 || !actMon.json?.monitorId) {
+    throw new Error(`Action create-http-monitor failed (${actMon.status}): ${actMon.text}`);
+  }
+  const actSp = await reqUnix(
+    "POST",
+    "/__acde/actions/create-status-page",
+    { name: "Action Created Status Page", monitorIds: [actMon.json.monitorId] },
+    { Cookie: cookie },
+  );
+  if (actSp.status !== 200 || !actSp.json?.statusPageId || actSp.json.attachedMonitorCount !== 1) {
+    throw new Error(`Action create-status-page failed (${actSp.status}): ${actSp.text}`);
+  }
+  console.log(
+    `[E2E] PASS: Agent Actions OK — bridge served, monitor=${actMon.json.monitorId}, statusPage=${actSp.json.statusPageId} (attached=${actSp.json.attachedMonitorCount})`,
+  );
+
   console.log("\n=== ALL CORE + BONUS FEATURE E2E CHECKS PASSED! ===");
 })().catch((err) => {
   console.error("[E2E] FAILED:", err);

@@ -14,6 +14,205 @@
   "services": [],
   "requests": [],
   "schemes": [],
+  "actions": [
+    {
+      "name": "create_http_monitor",
+      "description": "在当前登录用户的 OneUptime 项目中新建一个 HTTP(API) 监控，并默认开启监控失败时自动创建故障（Incident）。若不传 url，则自动监控内置的本地 HTTP 测试接口；若不传 projectId，则自动使用首个项目（无项目时自动创建默认项目）。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "监控名称，例如 Local API Health"
+          },
+          "url": {
+            "type": "string",
+            "description": "待监控的 HTTP/HTTPS 目标 URL；留空时自动使用应用内置 HTTP 测试接口 URL"
+          },
+          "method": {
+            "type": "string",
+            "enum": ["GET", "POST", "HEAD"],
+            "description": "HTTP 请求方法，默认 GET"
+          },
+          "projectId": {
+            "type": "string",
+            "description": "目标项目 ID；留空时自动选用当前用户的首个项目"
+          },
+          "monitoringInterval": {
+            "type": "string",
+            "description": "Cron 监控周期，默认每分钟 * * * * *"
+          },
+          "createIncidentOnFailure": {
+            "type": "boolean",
+            "description": "监控失败（响应状态码非 200）时是否自动创建故障，默认 true"
+          }
+        },
+        "required": ["name"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": { "type": "string" },
+          "monitorId": { "type": "string" },
+          "name": { "type": "string" },
+          "url": { "type": "string" },
+          "createIncidentOnFailure": { "type": "boolean" }
+        }
+      },
+      "annotations": {
+        "destructive": false
+      }
+    },
+    {
+      "name": "create_status_page",
+      "description": "在当前登录用户的 OneUptime 项目中创建一个状态页，并自动把指定监控（或项目下全部监控）挂载到该状态页进行展示，返回状态页 ID 与站内路径 /status-page/<id>。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "状态页名称，例如 Service Status"
+          },
+          "description": {
+            "type": "string",
+            "description": "状态页简介（可选）"
+          },
+          "projectId": {
+            "type": "string",
+            "description": "目标项目 ID；留空时自动选用当前用户的首个项目"
+          },
+          "monitorIds": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "要展示的监控 ID 列表；留空时自动挂载该项目下全部监控"
+          },
+          "isPublic": {
+            "type": "boolean",
+            "description": "是否公开状态页，默认 true"
+          },
+          "openInWindow": {
+            "type": "boolean",
+            "description": "创建完成后是否在当前应用窗口直接打开该状态页，默认 false"
+          }
+        },
+        "required": ["name"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": { "type": "string" },
+          "statusPageId": { "type": "string" },
+          "name": { "type": "string" },
+          "path": { "type": "string" },
+          "url": { "type": "string" },
+          "attachedMonitorCount": { "type": "number" }
+        }
+      },
+      "annotations": {
+        "destructive": false
+      }
+    },
+    {
+      "name": "set_test_endpoint_mode",
+      "description": "控制应用内置本地 HTTP 测试接口的响应状态码与延迟（例如设为 500 模拟接口故障以触发监控失败自动建故障，或设为 200 恢复正常），返回接口 URL、当前模式和探针命中次数。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "statusCode": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 599,
+            "description": "测试接口返回的 HTTP 状态码，如 200（正常）或 500/503（模拟故障）"
+          },
+          "delayMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "description": "人为延迟毫秒数，默认 0"
+          },
+          "resetHits": {
+            "type": "boolean",
+            "description": "是否重置探测命中计数，默认 false"
+          }
+        },
+        "required": ["statusCode"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string" },
+          "statusCode": { "type": "integer" },
+          "delayMs": { "type": "integer" },
+          "hits": { "type": "integer" },
+          "lastHitAt": { "type": ["string", "null"] }
+        }
+      },
+      "annotations": {
+        "destructive": false
+      }
+    },
+    {
+      "name": "get_observability_report",
+      "description": "获取当前登录用户在 OneUptime 中的项目、HTTP 监控最新状态、自动创建的故障（Incidents）和状态页汇总（JSON + Markdown 报告），用于只读巡检或验收。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "description": "可选，仅返回指定项目的数据"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "generatedAt": { "type": "string" },
+          "summary": { "type": "object" },
+          "projects": { "type": "array" },
+          "markdown": { "type": "string" }
+        }
+      },
+      "annotations": {
+        "readOnly": true,
+        "destructive": false,
+        "toolRisk": "readOnly"
+      }
+    },
+    {
+      "name": "run_quick_probe",
+      "description": "立即从本地后端对指定 HTTP/HTTPS 接口发起一次即时探测，返回状态码、往返延迟（ms）、响应头与响应体预览；留空 url 时探测内置测试接口。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "待探测的 HTTP/HTTPS URL；留空时默认探测应用内置测试接口"
+          },
+          "method": {
+            "type": "string",
+            "enum": ["GET", "HEAD", "POST"],
+            "description": "HTTP 方法，默认 GET"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string" },
+          "statusCode": { "type": "integer" },
+          "statusText": { "type": "string" },
+          "durationMs": { "type": "number" },
+          "headers": { "type": "object" },
+          "bodyPreview": { "type": "string" }
+        }
+      },
+      "annotations": {
+        "readOnly": true,
+        "destructive": false,
+        "toolRisk": "readOnly"
+      }
+    }
+  ],
   "backend": {
     "entry": "server.ts",
     "port": 3000

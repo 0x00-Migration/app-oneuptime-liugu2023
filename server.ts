@@ -7,10 +7,14 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ACTIONS_BRIDGE_MJS } from "./actions-bridge";
 import { DESKTOP_BAR_JS } from "./desktop-bar";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BUNDLE_DIR = path.resolve(__dirname, "../web/_oneuptime_bundle");
+const BUNDLE_DIR = [
+  path.resolve(__dirname, "../web/_oneuptime_bundle"),
+  path.resolve(__dirname, "runtime-bundle/_oneuptime_bundle"),
+].find((p) => fs.existsSync(p)) || path.resolve(__dirname, "../web/_oneuptime_bundle");
 const DATA_ROOT = path.resolve(process.env.ACDE_APP_DATA || process.cwd());
 const LISTEN_PORT = Number(process.env.PORT || 3000);
 const PUBLIC_HOST = process.env.ONEUPTIME_PUBLIC_HOST || "acde.local";
@@ -74,6 +78,8 @@ const children = new Map<ServiceName, ChildProcess>();
 let shuttingDown = false;
 let appTargetPort: number | null = null;
 let testEndpointPort: number | null = null;
+let runtimeNodeBin: string | null = null;
+let runtimeOneuptimeDir: string | null = null;
 
 function pushLog(tag: string, line: string): void {
   const cleaned = line.replace(/\r/g, "").trimEnd();
@@ -1309,9 +1315,14 @@ async function handleExportReport(
     );
     const rawProjData =
       projRes.json && !Array.isArray(projRes.json) ? projRes.json.data : projRes.json;
-    const projects: Array<{ _id: string; name?: string }> = Array.isArray(rawProjData)
+    const reqUrlObj = new URL(req.url || "/__acde/export-report", `http://${PUBLIC_HOST}`);
+    const filterProjectId = reqUrlObj.searchParams.get("projectId")?.trim() || "";
+    const allProjects: Array<{ _id: string; name?: string }> = Array.isArray(rawProjData)
       ? (rawProjData as Array<{ _id: string; name?: string }>)
       : [];
+    const projects = filterProjectId
+      ? allProjects.filter((p) => p._id === filterProjectId)
+      : allProjects;
 
     const reportProjects: ReportProjectEntry[] = [];
     let totalMonitors = 0;
@@ -1442,6 +1453,331 @@ async function handleExportReport(
   }
 }
 
+async function resolveProjectIdForCookie(
+  cookie: string,
+  requestedProjectId?: string,
+  autoCreateIfEmpty = false,
+): Promise<string> {
+  if (requestedProjectId) {
+    return requestedProjectId;
+  }
+  const projRes = await internalAppRequest(
+    "POST",
+    "/api/project/list-user-projects",
+    {},
+    { Cookie: cookie },
+  );
+  const raw = projRes.json && !Array.isArray(projRes.json) ? projRes.json.data : projRes.json;
+  const projects = Array.isArray(raw) ? (raw as Array<{ _id?: string }>) : [];
+  if (projects.length > 0 && projects[0]?._id) {
+    return projects[0]._id;
+  }
+  if (!autoCreateIfEmpty) {
+    throw new Error("No OneUptime project found for the current user. Please create a project first.");
+  }
+  const created = await internalAppRequest(
+    "POST",
+    "/api/project",
+    { data: { name: "Default Project" } },
+    { Cookie: cookie },
+  );
+  const createdId =
+    created.json && !Array.isArray(created.json) && typeof created.json._id === "string"
+      ? created.json._id
+      : null;
+  if (created.status !== 200 || !createdId) {
+    throw new Error(`Failed to create default project (${created.status}): ${created.text}`);
+  }
+  return createdId;
+}
+
+async function handleActionCreateHttpMonitor(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<void> {
+  try {
+    const cookie = req.headers.cookie || "";
+    if (!cookie) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Please sign in to OneUptime first before creating a monitor." }));
+      return;
+    }
+    if (!runtimeNodeBin || !runtimeOneuptimeDir) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "OneUptime runtime is not ready yet." }));
+      return;
+    }
+
+    const body = JSON.parse((await readRequestBody(req)) || "{}") as {
+      name?: string;
+      url?: string;
+      method?: string;
+      projectId?: string;
+      monitoringInterval?: string;
+      createIncidentOnFailure?: boolean;
+    };
+
+    const name = (body.name || "").trim();
+    if (!name) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Missing required field: name" }));
+      return;
+    }
+
+    let targetUrl = (body.url || "").trim();
+    if (!targetUrl) {
+      if (!testEndpointPort) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Missing url and built-in test endpoint is not ready." }));
+        return;
+      }
+      targetUrl = `http://127.0.0.1:${testEndpointPort}/health`;
+    }
+    if (!/^https?:\/\//i.test(targetUrl)) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "url must start with http:// or https://" }));
+      return;
+    }
+
+    const method = (body.method || "GET").toUpperCase();
+    const monitoringInterval = (body.monitoringInterval || "* * * * *").trim() || "* * * * *";
+    const createIncidentOnFailure = body.createIncidentOnFailure !== false;
+
+    const projectId = await resolveProjectIdForCookie(cookie, body.projectId?.trim(), true);
+    const authHeaders = { Cookie: cookie, projectid: projectId };
+
+    const extractData = (r: JsonApiResponse): Array<Record<string, unknown>> =>
+      r.json && !Array.isArray(r.json) && Array.isArray(r.json.data)
+        ? (r.json.data as Array<Record<string, unknown>>)
+        : [];
+
+    const [msRes, incSevRes, alertSevRes] = await Promise.all([
+      internalAppRequest(
+        "POST",
+        "/api/monitor-status/get-list?limit=20&skip=0",
+        { query: {}, select: { name: true, isOperationalState: true, isOfflineState: true, priority: true } },
+        authHeaders,
+      ),
+      internalAppRequest(
+        "POST",
+        "/api/incident-severity/get-list?limit=10&skip=0",
+        { query: {}, select: { name: true, order: true } },
+        authHeaders,
+      ),
+      internalAppRequest(
+        "POST",
+        "/api/alert-severity/get-list?limit=10&skip=0",
+        { query: {}, select: { name: true, order: true } },
+        authHeaders,
+      ),
+    ]);
+
+    const statuses = extractData(msRes);
+    const operational = statuses.find((s) => s.isOperationalState === true);
+    const offline = statuses.find((s) => s.isOfflineState === true) || statuses.find((s) => !s.isOperationalState);
+    const incSev = extractData(incSevRes)[0];
+    const alertSev = extractData(alertSevRes)[0];
+
+    if (!operational?._id || !offline?._id || !incSev?._id || !alertSev?._id) {
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Project monitor statuses or severities are not initialized." }));
+      return;
+    }
+
+    // Build canonical MonitorSteps JSON using bundled OneUptime Common types
+    const buildStepsScript = `
+const path = require("node:path");
+const base = process.argv[1];
+const cfg = JSON.parse(process.argv[2]);
+const MonitorSteps = require(path.join(base, "packages/Common/Types/Monitor/MonitorSteps")).default;
+const MonitorType = require(path.join(base, "packages/Common/Types/Monitor/MonitorType")).default;
+const ObjectID = require(path.join(base, "packages/Common/Types/ObjectID")).default;
+const URLType = require(path.join(base, "packages/Common/Types/API/URL")).default;
+const HTTPMethod = require(path.join(base, "packages/Common/Types/API/HTTPMethod")).default;
+const steps = MonitorSteps.getDefaultMonitorSteps({
+  defaultMonitorStatusId: new ObjectID(cfg.operationalId),
+  monitorType: MonitorType.API,
+  monitorName: cfg.name,
+  onlineMonitorStatusId: new ObjectID(cfg.operationalId),
+  offlineMonitorStatusId: new ObjectID(cfg.offlineId),
+  defaultIncidentSeverityId: new ObjectID(cfg.incSevId),
+  defaultAlertSeverityId: new ObjectID(cfg.alertSevId),
+});
+const firstStep = steps.data.monitorStepsInstanceArray[0];
+firstStep.data.monitorDestination = URLType.fromString(cfg.url);
+firstStep.data.requestType = HTTPMethod[cfg.method] || HTTPMethod.GET;
+for (const crit of firstStep.data.monitorCriteria.data.monitorCriteriaInstanceArray) {
+  if (crit.data.monitorStatusId && crit.data.monitorStatusId.toString() === cfg.offlineId) {
+    crit.data.createIncidents = Boolean(cfg.createIncidentOnFailure);
+  }
+}
+process.stdout.write(JSON.stringify(steps.toJSON()));
+`;
+    const { stdout: stepsJsonStr } = await runCommand(runtimeNodeBin, [
+      "-e",
+      buildStepsScript,
+      runtimeOneuptimeDir,
+      JSON.stringify({
+        name,
+        url: targetUrl,
+        method,
+        operationalId: String(operational._id),
+        offlineId: String(offline._id),
+        incSevId: String(incSev._id),
+        alertSevId: String(alertSev._id),
+        createIncidentOnFailure,
+      }),
+    ]);
+
+    const monRes = await internalAppRequest(
+      "POST",
+      "/api/monitor",
+      {
+        data: {
+          name,
+          description: `HTTP monitor for ${targetUrl}`,
+          monitorType: "API",
+          monitoringInterval,
+          monitorSteps: JSON.parse(stepsJsonStr),
+        },
+      },
+      authHeaders,
+    );
+
+    const monitorId =
+      monRes.json && !Array.isArray(monRes.json) && typeof monRes.json._id === "string"
+        ? monRes.json._id
+        : null;
+    if (monRes.status !== 200 || !monitorId) {
+      res.writeHead(monRes.status >= 400 ? monRes.status : 500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `Failed to create monitor (${monRes.status}): ${monRes.text}` }));
+      return;
+    }
+
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(
+      JSON.stringify({
+        projectId,
+        monitorId,
+        name,
+        url: targetUrl,
+        createIncidentOnFailure,
+      }),
+    );
+  } catch (err) {
+    res.writeHead(500, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+  }
+}
+
+async function handleActionCreateStatusPage(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<void> {
+  try {
+    const cookie = req.headers.cookie || "";
+    if (!cookie) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Please sign in to OneUptime first before creating a status page." }));
+      return;
+    }
+
+    const body = JSON.parse((await readRequestBody(req)) || "{}") as {
+      name?: string;
+      description?: string;
+      projectId?: string;
+      monitorIds?: string[];
+      isPublic?: boolean;
+    };
+
+    const name = (body.name || "").trim();
+    if (!name) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Missing required field: name" }));
+      return;
+    }
+
+    const projectId = await resolveProjectIdForCookie(cookie, body.projectId?.trim(), true);
+    const authHeaders = { Cookie: cookie, projectid: projectId };
+
+    const spRes = await internalAppRequest(
+      "POST",
+      "/api/status-page",
+      {
+        data: {
+          name,
+          description: body.description || `Status page ${name}`,
+          isPublicStatusPage: body.isPublic !== false,
+        },
+      },
+      authHeaders,
+    );
+    const statusPageId =
+      spRes.json && !Array.isArray(spRes.json) && typeof spRes.json._id === "string"
+        ? spRes.json._id
+        : null;
+    if (spRes.status !== 200 || !statusPageId) {
+      res.writeHead(spRes.status >= 400 ? spRes.status : 500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `Failed to create status page (${spRes.status}): ${spRes.text}` }));
+      return;
+    }
+
+    // Resolve monitors to attach: explicit monitorIds or all monitors in project
+    const monListRes = await internalAppRequest(
+      "POST",
+      "/api/monitor/get-list?limit=100&skip=0",
+      { query: {}, select: { _id: true, name: true } },
+      authHeaders,
+    );
+    const allMonitors =
+      monListRes.json && !Array.isArray(monListRes.json) && Array.isArray(monListRes.json.data)
+        ? (monListRes.json.data as Array<{ _id?: string; name?: string }>)
+        : [];
+    const targetMonitors =
+      Array.isArray(body.monitorIds) && body.monitorIds.length > 0
+        ? allMonitors.filter((m) => m._id && body.monitorIds!.includes(m._id))
+        : allMonitors;
+
+    let attachedMonitorCount = 0;
+    for (const m of targetMonitors) {
+      if (!m._id) continue;
+      const attachRes = await internalAppRequest(
+        "POST",
+        "/api/status-page-resource",
+        {
+          data: {
+            statusPageId: { _type: "ObjectID", value: statusPageId },
+            monitorId: { _type: "ObjectID", value: m._id },
+            displayName: m.name || m._id,
+            showCurrentStatus: true,
+            showUptimePercent: true,
+          },
+        },
+        authHeaders,
+      );
+      if (attachRes.status === 200) {
+        attachedMonitorCount++;
+      }
+    }
+
+    const pagePath = `/status-page/${statusPageId}`;
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(
+      JSON.stringify({
+        projectId,
+        statusPageId,
+        name,
+        path: pagePath,
+        url: `http://${PUBLIC_HOST}${pagePath}`,
+        attachedMonitorCount,
+      }),
+    );
+  } catch (err) {
+    res.writeHead(500, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+  }
+}
+
 function renderLoadingHtml(): string {
   return `<!doctype html>
 <html lang="en">
@@ -1537,6 +1873,7 @@ function renderLoadingHtml(): string {
     }
     poll();
   </script>
+  <script type="module" src="/__acde/actions-bridge.mjs"></script>
 </body>
 </html>`;
 }
@@ -1601,7 +1938,9 @@ function proxyHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): 
         proxyRes.on("data", (c: Buffer) => chunks.push(c));
         proxyRes.on("end", () => {
           let html = Buffer.concat(chunks).toString("utf8");
-          const tag = '<script src="/__acde/desktop-bar.js" defer></script>';
+          const tag =
+            '<script src="/__acde/desktop-bar.js" defer></script>' +
+            '<script type="module" src="/__acde/actions-bridge.mjs"></script>';
           if (html.includes("</body>")) {
             html = html.replace("</body>", `${tag}</body>`);
           } else {
@@ -1719,6 +2058,8 @@ async function bootStack(): Promise<void> {
     const ipcSockDir = resolveIpcSocketDir();
     const { nodeBin, pgDir, redisDir, clickhouseBin, oneuptimeDir } =
       await ensureRuntimeExtracted();
+    runtimeNodeBin = nodeBin;
+    runtimeOneuptimeDir = oneuptimeDir;
 
     state.phase = "allocating local loopback ports";
     const ports = await allocateFreePorts(nodeBin);
@@ -1768,6 +2109,25 @@ const server = http.createServer((req, res) => {
       "Cache-Control": "no-store",
     });
     res.end(DESKTOP_BAR_JS);
+    return;
+  }
+
+  if (url === "/__acde/actions-bridge.mjs") {
+    res.writeHead(200, {
+      "Content-Type": "application/javascript; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end(ACTIONS_BRIDGE_MJS);
+    return;
+  }
+
+  if (url === "/__acde/actions/create-http-monitor" && req.method === "POST") {
+    void handleActionCreateHttpMonitor(req, res);
+    return;
+  }
+
+  if (url === "/__acde/actions/create-status-page" && req.method === "POST") {
+    void handleActionCreateStatusPage(req, res);
     return;
   }
 
@@ -1852,7 +2212,10 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (url === "/__acde/export-report" && req.method === "GET") {
+  if (
+    (url === "/__acde/export-report" || url.startsWith("/__acde/export-report?")) &&
+    req.method === "GET"
+  ) {
     void handleExportReport(req, res);
     return;
   }
