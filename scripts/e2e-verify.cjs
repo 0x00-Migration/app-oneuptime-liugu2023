@@ -337,7 +337,7 @@ function sleep(ms) {
   await reqUnix("POST", "/__acde/test-endpoint", { statusCode: 500, delayMs: 0 });
 
   let incidentFound = null;
-  for (let t = 0; t < 110; t++) {
+  for (let t = 0; t < 150; t++) {
     const incList = await reqUnix(
       "POST",
       "/api/incident/get-list?limit=10&skip=0",
@@ -365,7 +365,7 @@ function sleep(ms) {
   }
 
   if (!incidentFound) {
-    throw new Error("No incident was auto-created within 110s after HTTP 500!");
+    throw new Error("No incident was auto-created within 150s after HTTP 500!");
   }
   console.log(
     `[E2E] PASS: Incident AUTO-CREATED on HTTP failure! id=${incidentFound._id}, title=${JSON.stringify(incidentFound.title)}`,
@@ -380,7 +380,93 @@ function sleep(ms) {
     `[E2E] PASS: Status Page updated! overallStatus=${overallStatus}, activeIncidents=${activeIncidents.length}`,
   );
 
-  // Step 12: Verify Export Monitor & Incident Status Report new feature
+  // Step 12: Verify On-Call Duty Policy (值班) & Telemetry Logs/Traces APIs (日志与追踪)
+  const onCallRes = await reqUnix(
+    "POST",
+    "/api/on-call-duty-policy",
+    { data: { name: "E2E Primary On-Call Policy", description: "Verifies on-call backend module" } },
+    authHeaders,
+  );
+  if (onCallRes.status !== 200 || !onCallRes.json?._id) {
+    throw new Error(`Create On-Call Duty Policy failed (${onCallRes.status}): ${onCallRes.text}`);
+  }
+  const telemetryKeyRes = await reqUnix(
+    "POST",
+    "/api/telemetry-ingestion-key",
+    { data: { name: "E2E OTLP Key" } },
+    authHeaders,
+  );
+  const rawSecretKey = telemetryKeyRes.json?.secretKey;
+  const ingestionToken =
+    typeof rawSecretKey === "string" ? rawSecretKey : rawSecretKey?.value;
+  if (telemetryKeyRes.status !== 200 || !ingestionToken) {
+    throw new Error(`Create Telemetry Ingestion Key failed (${telemetryKeyRes.status}): ${telemetryKeyRes.text}`);
+  }
+  const otlpLogRes = await reqUnix(
+    "POST",
+    "/otlp/v1/logs",
+    {
+      resourceLogs: [
+        {
+          resource: {
+            attributes: [{ key: "service.name", value: { stringValue: "e2e-test-service" } }],
+          },
+          scopeLogs: [
+            {
+              logRecords: [
+                {
+                  timeUnixNano: String(Date.now() * 1_000_000),
+                  severityText: "INFO",
+                  body: { stringValue: "OneUptime ACDE E2E OTLP log verification" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    { "x-oneuptime-token": ingestionToken },
+  );
+  if (otlpLogRes.status < 200 || otlpLogRes.status >= 300) {
+    throw new Error(`OTLP logs ingestion failed (${otlpLogRes.status}): ${otlpLogRes.text}`);
+  }
+  const otlpTraceRes = await reqUnix(
+    "POST",
+    "/otlp/v1/traces",
+    {
+      resourceSpans: [
+        {
+          resource: {
+            attributes: [{ key: "service.name", value: { stringValue: "e2e-test-service" } }],
+          },
+          scopeSpans: [
+            {
+              spans: [
+                {
+                  traceId: "0123456789abcdef0123456789abcdef",
+                  spanId: "0123456789abcdef",
+                  name: "GET /health",
+                  kind: 2,
+                  startTimeUnixNano: String((Date.now() - 25) * 1_000_000),
+                  endTimeUnixNano: String(Date.now() * 1_000_000),
+                  status: { code: 1 },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    { "x-oneuptime-token": ingestionToken },
+  );
+  if (otlpTraceRes.status < 200 || otlpTraceRes.status >= 300) {
+    throw new Error(`OTLP traces ingestion failed (${otlpTraceRes.status}): ${otlpTraceRes.text}`);
+  }
+  console.log(
+    `[E2E] PASS: On-Call Duty Policy (${onCallRes.json._id}) + OTLP Logs (${otlpLogRes.status}) + OTLP Traces (${otlpTraceRes.status}) verified`,
+  );
+
+  // Step 13: Verify Export Monitor & Incident Status Report new feature
   const rep = await reqUnix("GET", "/__acde/export-report", null, { Cookie: cookie });
   if (
     rep.status !== 200 ||

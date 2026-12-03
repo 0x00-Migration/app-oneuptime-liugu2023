@@ -828,6 +828,19 @@ async function startClickHouse(
       <path>${chAccess}/</path>
     </local_directory>
   </user_directories>
+  <query_log remove="1" />
+  <trace_log remove="1" />
+  <text_log remove="1" />
+  <part_log remove="1" />
+  <metric_log remove="1" />
+  <asynchronous_metric_log remove="1" />
+  <asynchronous_insert_log remove="1" />
+  <error_log remove="1" />
+  <processors_profile_log remove="1" />
+  <query_views_log remove="1" />
+  <query_thread_log remove="1" />
+  <query_metric_log remove="1" />
+  <opentelemetry_span_log remove="1" />
 </clickhouse>
 `;
 
@@ -943,6 +956,8 @@ async function startOneUptimeApp(
     REGISTER_PROBE_KEY: secrets.registerProbeKey,
     RUN_DATABASE_MIGRATIONS_ON_BOOT: "true",
     DISABLE_TELEMETRY: "true",
+    DISABLE_TELEMETRY_INGESTION: "false",
+    DISABLE_UPDATE_CHECK: "true",
     DISABLE_GRPC_SERVER: "true",
     MQTT_INGEST_ENABLED: "false",
     CAPTCHA_ENABLED: "false",
@@ -1121,12 +1136,46 @@ function getDirSizeBytes(dir: string): number {
   return total;
 }
 
+interface JsonApiResponse {
+  status: number;
+  json: Record<string, unknown> | Array<Record<string, unknown>> | null;
+  text: string;
+}
+
+interface ReportMonitorItem {
+  _id?: string;
+  name?: string;
+  monitorType?: string;
+  currentMonitorStatus?: { name?: string; isOperationalState?: boolean };
+}
+
+interface ReportIncidentItem {
+  _id?: string;
+  title?: string;
+  createdAt?: string;
+  currentIncidentState?: { name?: string; isResolvedState?: boolean };
+}
+
+interface ReportStatusPageItem {
+  _id?: string;
+  name?: string;
+  isPublicStatusPage?: boolean;
+}
+
+interface ReportProjectEntry {
+  id: string;
+  name: string;
+  monitors: ReportMonitorItem[];
+  incidents: ReportIncidentItem[];
+  statusPages: ReportStatusPageItem[];
+}
+
 function internalAppRequest(
   method: string,
   reqPath: string,
   body: unknown | null,
   headers: Record<string, string>,
-): Promise<{ status: number; json: any; text: string }> {
+): Promise<JsonApiResponse> {
   return new Promise((resolve, reject) => {
     if (!appTargetPort) {
       reject(new Error("OneUptime App is not ready"));
@@ -1154,9 +1203,9 @@ function internalAppRequest(
         let data = "";
         res.on("data", (d) => (data += d.toString("utf8")));
         res.on("end", () => {
-          let json = null;
+          let json: JsonApiResponse["json"] = null;
           try {
-            json = JSON.parse(data);
+            json = JSON.parse(data) as JsonApiResponse["json"];
           } catch {}
           resolve({ status: res.statusCode || 500, json, text: data });
         });
@@ -1252,13 +1301,13 @@ async function handleExportReport(
       {},
       { Cookie: cookie },
     );
-    const projects: Array<{ _id: string; name?: string }> = Array.isArray(projRes.json?.data)
-      ? projRes.json.data
-      : Array.isArray(projRes.json)
-        ? projRes.json
-        : [];
+    const rawProjData =
+      projRes.json && !Array.isArray(projRes.json) ? projRes.json.data : projRes.json;
+    const projects: Array<{ _id: string; name?: string }> = Array.isArray(rawProjData)
+      ? (rawProjData as Array<{ _id: string; name?: string }>)
+      : [];
 
-    const reportProjects: Array<any> = [];
+    const reportProjects: ReportProjectEntry[] = [];
     let totalMonitors = 0;
     let totalIncidents = 0;
     let totalStatusPages = 0;
@@ -1311,9 +1360,15 @@ async function handleExportReport(
         ),
       ]);
 
-      const monitors = monRes.json?.data || [];
-      const incidents = incRes.json?.data || [];
-      const statusPages = spRes.json?.data || [];
+      const extractList = <T>(r: JsonApiResponse): T[] => {
+        if (r.json && !Array.isArray(r.json) && Array.isArray(r.json.data)) {
+          return r.json.data as T[];
+        }
+        return [];
+      };
+      const monitors = extractList<ReportMonitorItem>(monRes);
+      const incidents = extractList<ReportIncidentItem>(incRes);
+      const statusPages = extractList<ReportStatusPageItem>(spRes);
       totalMonitors += monitors.length;
       totalIncidents += incidents.length;
       totalStatusPages += statusPages.length;
