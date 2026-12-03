@@ -5,11 +5,11 @@
     "": {
       "name": "oneuptime",
       "devDependencies": {
-        "@acde/api": "https://pkgs.dopame.ai/acdev/2.0.7/acde-api-2.0.7.tar.gz",
+        "@acde/api": "https://pkgs.dopame.ai/acdev/1.2.3/acde-api-1.2.3.tar.gz",
       },
     },
   },
   "packages": {
-    "@acde/api": ["@acde/api@https://pkgs.dopame.ai/acdev/2.0.7/acde-api-2.0.7.tar.gz", {}, "sha512-SeK2o7dWslprA0SFm5/Qqswrv6zg1ayCz1An4urhYcWWOkNajZcETWHIcTs3j7SyWbN+SYSb/LcCWg+RQPKgDw=="],
+    "@acde/api": ["@acde/api@https://pkgs.dopame.ai/acdev/1.2.3/acde-api-1.2.3.tar.gz", {}, "sha512-sfVCRiyn9MTWLG8Un+dz+EMwly+qp0SUuPNCaJseRqsUVWm4amzQCN5gHCSgH9qWfwD6fvpmMdU6rVDMUsw4cw=="],
   }
 }

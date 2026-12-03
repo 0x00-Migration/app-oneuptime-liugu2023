@@ -26,7 +26,7 @@
 8. **`oneuptime/packages/Probe/Index.ts`**：新增 `PROBE_CORE_MONITORS_ONLY=true` 开关，单机模式下仅运行核心监控与探针心跳任务（`AliveJob`、`FetchMonitorList`、`FetchMonitorTestList`），跳过 VMware/OpenStack/XCP-ng/StorageArray/NetworkDevice/PacketCapture/SNMP 等非核心重型轮询，避免后台 cron 争用事件循环。
 9. **`oneuptime/packages/Common/Server/Utils/VM/VMRunner.ts`、`Common/package.json`、`Probe/package.json`**：将 `isolated-vm` 改为按需懒加载并移除原生可选依赖 `msnodesqlv8`，避免构建阶段 C++ V8 ABI 编译失败。
 10. **ACDE 适配层与构建打包**：
-   - `server.ts` + `orchestrator.ts`（`launcher.sh` → `orchestrator.mjs`）：`server.ts` 为纯 `acde:backend`（`acdev 2.0.7`）后端入口（零 `node:*`/`bun:*` 导入），通过 `spawnWorker` 拉起随包 `launcher.sh` 启动内置 Node.js 编排器 `orchestrator.mjs`，完成离线解压随包服务至 `$ACDE_APP_DATA/runtime/<buildId>/`、随机密钥持久化（`$ACDE_APP_DATA/secrets.json`）、统一拉起全部服务、Nginx 等价路由重写（`/identity`、`/status-page-api/` 等）与反向代理，退出时随 `shutdown()` / `SIGTERM` 按序优雅关闭全部子进程。
+   - `server.ts`：统一编排入口（固定适配 `acdev 1.2.3`，运行在 Bun/Node 下，由 `acde-listen.js` 将 `listen(3000)` 映射至 `$ACDE_APP_SOCKETS/3000.sock`），首次启动离线解压随包服务至 `$ACDE_APP_DATA/runtime/<buildId>/`、随机密钥持久化（`$ACDE_APP_DATA/secrets.json`）、统一拉起全部服务、Nginx 等价路由重写（`/identity`、`/status-page-api/` 等）与 WebSocket（`/realtime`）反向代理，退出时随 `SIGTERM`/`SIGINT` 按序优雅关闭全部子进程。
    - `desktop-bar.ts`：为无地址栏的 ACDE 窗口注入语义化顶栏导航条（`Back`、`Dashboard`、`Open Link` 分享链接入口）、同源 `_blank` 链接窗口内打开以及 4 个内置新功能面板。
    - `scripts/prepare-binaries.mjs` 与 `scripts/build-all.mjs`：在 `bun install --frozen-lockfile` 的 `postinstall` 阶段构建精简版 OneUptime 前后端并随包打入 Linux x86_64 数据库与运行时压缩包（通过 `acde.config.jsonc` 的 `backend.files: ["runtime-bundle/_oneuptime_bundle"]` 原样拷入 `.acde/backend/runtime-bundle/_oneuptime_bundle/`）。
 
@@ -59,7 +59,7 @@
 ### 1. 环境要求（仅构建阶段）
 
 - Linux `x86_64`（Dopame OS / Ubuntu 22.04+ / 24.04）
-- Bun `>= 1.4`、`acdev`（兼容 `0.1.3` 与 `2.0.7`）、`curl`、`tar`、`xz`、`gcc`、`make`、`python3`（仅构建随包二进制时需要，运行时完全离线自包含）
+- Bun `>= 1.4`、`acdev`（已固定为 `1.2.3`）、`curl`、`tar`、`xz`、`gcc`、`make`、`python3`（仅构建随包二进制时需要，运行时完全离线自包含）
 
 ### 2. 构建与打包
 
@@ -172,7 +172,7 @@ acdev build
     3. **`set_test_endpoint_mode`**：控制内置本地 HTTP 测试接口响应状态码与延迟（参数：`statusCode`、`delayMs?`、`resetHits?`；可一键切为 `500` 模拟接口故障触发自动建故障，或切回 `200` 恢复）。
     4. **`get_observability_report`**（只读 `readOnly`）：查询项目、监控最新状态、自动创建的故障列表、状态页列表与 Markdown/JSON 运维简报（参数：`projectId?`）。
     5. **`run_quick_probe`**（只读 `readOnly`）：对目标 HTTP/HTTPS 接口发起即时探测，返回状态码、延迟（ms）、响应头与响应体预览（参数：`url?`、`method?`）。
-  - 本地调试示例（`acdev 2.0.7+`）：
+  - 本地调试示例（`acdev 1.2.3`）：
     ```bash
     acdev action oneuptime create_http_monitor '{"name":"Test API Monitor"}'
     acdev action oneuptime create_status_page '{"name":"Main Status Page","openInWindow":true}'

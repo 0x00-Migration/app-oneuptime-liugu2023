@@ -59,7 +59,7 @@
             "cra",
             "script"
           ],
-          "description": "Framework used to check the project. For a framework build, pass prebuilt browser assets to acdev build --web-root."
+          "description": "How to build: auto (default) recognizes the framework from the dependencies (Next.js, Nuxt, SvelteKit, Astro, React Router, Remix, Angular, Vite, Create React App, or package.json's build script) and uses its own build; none uses acdev's bundler (Bun.build, the entry is HTML or a module)"
         },
         "capabilities": {
           "type": "object",
@@ -258,11 +258,6 @@
                   "minimum": 0,
                   "maximum": 65535
                 },
-                "lifetime": { "enum": ["window", "app", "self"] },
-                "env": {
-                  "type": "object",
-                  "additionalProperties": { "type": "string" }
-                },
                 "files": {
                   "type": "array",
                   "items": {
@@ -274,7 +269,7 @@
               "additionalProperties": false
             }
           ],
-          "description": "An acde backend module and its files. Set false to disable automatic server discovery."
+          "description": "false: no backend; by default server.ts and the like are looked for"
         }
       },
       "required": [
@@ -583,11 +578,6 @@
                         "minimum": 0,
                         "maximum": 65535
                       },
-                      "lifetime": { "enum": ["window", "app", "self"] },
-                      "env": {
-                        "type": "object",
-                        "additionalProperties": { "type": "string" }
-                      },
                       "files": {
                         "type": "array",
                         "items": {
@@ -599,7 +589,7 @@
                     "additionalProperties": false
                   }
                 ],
-                "description": "An acde backend module and its files. Set false to disable automatic server discovery."
+                "description": "false: no backend; by default server.ts and the like are looked for"
               }
             },
             "required": [

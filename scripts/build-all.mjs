@@ -367,39 +367,9 @@ async function main() {
     JSON.stringify(manifest, null, 2) + "\n",
   );
 
-  // Bundle the Node.js orchestrator (with desktop bar + actions bridge) into the backend bundle dir
-  console.log("[build] bundling orchestrator.mjs...");
-  await run(
-    "bun",
-    [
-      "build",
-      path.join(PROJECT_ROOT, "orchestrator.ts"),
-      "--target=node",
-      "--format=esm",
-      "--outfile",
-      path.join(BUNDLE_DIR, "orchestrator.mjs"),
-    ],
-    { cwd: PROJECT_ROOT },
-  );
-
-  // Write POSIX launcher script invoked by server.ts via acde:backend spawnWorker()
-  const launcherPath = path.join(BUNDLE_DIR, "launcher.sh");
-  const launcherScript = `#!/bin/sh
-set -eu
-DATA_DIR="\${1:-\${ACDE_APP_DATA:-\$(pwd)}}"
-BUNDLE_DIR="\$(cd "\$(dirname "\$0")" && pwd)"
-BUILD_ID="\$(sed -n 's/.*"buildId"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$BUNDLE_DIR/manifest.json" | head -n 1)"
-NODE_DIR="\$DATA_DIR/runtime/\$BUILD_ID/node"
-NODE_BIN="\$NODE_DIR/bin/node"
-if [ ! -x "\$NODE_BIN" ]; then
-  mkdir -p "\$NODE_DIR"
-  tar -xzf "\$BUNDLE_DIR/archives/node-linux-x64.tar.gz" -C "\$NODE_DIR"
-  chmod 755 "\$NODE_BIN"
-fi
-exec "\$NODE_BIN" "\$BUNDLE_DIR/orchestrator.mjs" "\$DATA_DIR" "\$BUNDLE_DIR"
-`;
-  fs.writeFileSync(launcherPath, launcherScript, { mode: 0o755 });
-  fs.chmodSync(launcherPath, 0o755);
+  // Clean up any leftover 2.0.7 worker artifacts if present
+  removeIfExists(path.join(BUNDLE_DIR, "orchestrator.mjs"));
+  removeIfExists(path.join(BUNDLE_DIR, "launcher.sh"));
 
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
   console.log(
