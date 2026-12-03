@@ -12,7 +12,7 @@
     "postinstall": "bun scripts/build-all.mjs"
   },
   "devDependencies": {
-    "@acde/api": "https://pkgs.dopame.ai/acdev/0.1.3/acde-api-0.1.3.tar.gz"
+    "@acde/api": "https://pkgs.dopame.ai/acdev/2.0.7/acde-api-2.0.7.tar.gz"
   },
   "packageManager": "bun@1.4.5"
 }
