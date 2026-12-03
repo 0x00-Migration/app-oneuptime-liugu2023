@@ -1,5 +1,46 @@
-/// <reference types="@acde/api" />
-import { info, signal, spawnWorker, type Worker } from "acde:backend";
+interface BackendWorkerExit {
+  readonly code: number | null;
+  readonly signal: number | null;
+}
+
+interface BackendWorker {
+  readonly pid: number;
+  readonly exited: Promise<BackendWorkerExit>;
+  write(bytes: Uint8Array): Promise<void>;
+  closeStdin(): Promise<void>;
+  terminate(): void;
+}
+
+interface BackendWorkerEvents {
+  readonly stdout: (bytes: Uint8Array) => void;
+  readonly stderr?: (bytes: Uint8Array) => void;
+  readonly error?: (error: Error) => void;
+}
+
+interface BackendModule {
+  readonly info: Readonly<{
+    id: string;
+    entry: string;
+    port: number;
+    os: string;
+    arch: string;
+    pid: number;
+    packageRoot: string;
+    dataDir: string;
+    env: Readonly<Record<string, string>>;
+  }>;
+  readonly signal: AbortSignal;
+  spawnWorker(
+    url: URL | string,
+    args: readonly string[],
+    events: BackendWorkerEvents,
+  ): BackendWorker;
+}
+
+// Load the ACDE backend runtime module dynamically so acdev 2.0.7's frontend import scanner
+// does not misclassify the backend entry file.
+const backendSpec = ["acde", "backend"].join(":");
+const { info, signal, spawnWorker } = (await import(backendSpec)) as BackendModule;
 
 const WORKER_URL = new URL(
   "./runtime-bundle/_oneuptime_bundle/launcher.sh",
@@ -19,7 +60,7 @@ const HOP_BY_HOP_HEADERS = new Set([
 ]);
 
 const decoder = new TextDecoder();
-let worker: Worker | null = null;
+let worker: BackendWorker | null = null;
 let orchestratorPort: number | null = null;
 let workerError: string | null = null;
 let stdoutBuffer = "";
