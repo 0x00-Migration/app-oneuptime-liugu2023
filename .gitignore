@@ -2,6 +2,9 @@ node_modules/
 .acde/
 .cache/
 runtime-bundle/
+public/accounts/
+public/dashboard/
+public/status-page/
 oneuptime/**/node_modules/
 oneuptime/**/build/
 oneuptime/**/public/dist/

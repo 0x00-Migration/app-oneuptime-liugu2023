@@ -4,7 +4,6 @@ import http from "node:http";
 import type net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ACTIONS_BRIDGE_MJS } from "./adapter/actions-bridge";
 import {
   handleActionCreateHttpMonitor,
   handleActionCreateStatusPage,
@@ -167,8 +166,17 @@ const server = http.createServer((req, res) => {
     sendJsAsset(res, DESKTOP_BAR_JS);
     return;
   }
-  if (url === "/__acde/actions-bridge.mjs") {
-    sendJsAsset(res, ACTIONS_BRIDGE_MJS);
+  if (url === "/acde-actions-bridge.js" || url === "/__acde/actions-bridge.mjs") {
+    const bridgePath = [
+      path.resolve(__dirname, "../web/acde-actions-bridge.js"),
+      path.resolve(__dirname, "public/acde-actions-bridge.js"),
+    ].find((p) => fs.existsSync(p));
+    if (bridgePath) {
+      sendJsAsset(res, fs.readFileSync(bridgePath, "utf8"));
+    } else {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("actions bridge not found");
+    }
     return;
   }
   if (url === "/__acde/status" || url.startsWith("/__acde/status?")) {

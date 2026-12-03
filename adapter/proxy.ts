@@ -57,6 +57,7 @@ export function renderLoadingHtml(): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Starting OneUptime...</title>
+  <script type="module" src="/acde-actions-bridge.js"></script>
   <style>
     :root { color-scheme: light dark; }
     * { box-sizing: border-box; }
@@ -145,7 +146,6 @@ export function renderLoadingHtml(): string {
     }
     poll();
   </script>
-  <script type="module" src="/__acde/actions-bridge.mjs"></script>
 </body>
 </html>`;
 }
@@ -221,12 +221,17 @@ export function proxyHttpRequest(
         });
         proxyRes.on("end", () => {
           let html = Buffer.concat(chunks).toString("utf8");
-          const injected =
-            '<script src="/__acde/desktop-bar.js" defer></script>' +
-            '<script type="module" src="/__acde/actions-bridge.mjs"></script>';
+          const actionsTag = '<script type="module" src="/acde-actions-bridge.js"></script>';
+          const barTag = '<script src="/__acde/desktop-bar.js" defer></script>';
+          // Register acde:actions in <head> before large React module bundles so handlers are ready immediately
+          if (html.includes("</head>")) {
+            html = html.replace("</head>", `${actionsTag}</head>`);
+          } else {
+            html = actionsTag + html;
+          }
           html = html.includes("</body>")
-            ? html.replace("</body>", `${injected}</body>`)
-            : html + injected;
+            ? html.replace("</body>", `${barTag}</body>`)
+            : html + barTag;
           const outBuf = Buffer.from(html, "utf8");
           delete respHeaders["content-length"];
           respHeaders["content-length"] = String(outBuf.length);

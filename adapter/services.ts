@@ -57,7 +57,7 @@ export async function ensureRuntimeExtracted(
     const archivesDir = path.join(bundleDir, "archives");
     await Promise.all([
       runCommand("tar", ["-xzf", path.join(archivesDir, "node-linux-x64.tar.gz"), "-C", nodeDir]),
-      runCommand("tar", ["-xJf", path.join(archivesDir, "postgres-linux-x64.tar.xz"), "-C", pgDir]),
+      runCommand("tar", ["-xzf", path.join(archivesDir, "postgres-linux-x64.tar.gz"), "-C", pgDir]),
       runCommand("tar", ["-xzf", path.join(archivesDir, "redis-linux-x64.tar.gz"), "-C", redisDir]),
       runCommand("tar", ["-xzf", path.join(archivesDir, "clickhouse-linux-x64.tar.gz"), "-C", chDir]),
       runCommand("tar", ["-xzf", path.join(archivesDir, "oneuptime-linux-x64.tar.gz"), "-C", oneuptimeDir]),
@@ -256,14 +256,14 @@ export async function startPostgres(
     throw new Error(`PostgreSQL exited prematurely with code ${exitedEarly}`);
   }
 
-  // Ensure database "oneuptimedb" exists over AF_UNIX (retries through WAL recovery 57P03)
+  // Ensure database "oneuptimedb" and uuid_generate_v4() exist over AF_UNIX (retries through WAL recovery 57P03)
   const pgModule = JSON.stringify(
     path.join(oneuptimeDir, "packages", "Common", "node_modules", "pg"),
   );
   const ensureDbScript = `
 const { Client } = require(${pgModule});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-(async () => {
+async function connectWithRetry(database) {
   const deadline = Date.now() + 30000;
   let lastErr;
   while (Date.now() < deadline) {
@@ -272,14 +272,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       port: ${port},
       user: "postgres",
       password: process.env.PGPASSWORD,
-      database: "postgres",
+      database,
     });
     try {
       await c.connect();
-      const r = await c.query("SELECT 1 FROM pg_database WHERE datname = 'oneuptimedb'");
-      if (r.rowCount === 0) await c.query("CREATE DATABASE oneuptimedb");
-      await c.end();
-      return;
+      return c;
     } catch (err) {
       lastErr = err;
       try { await c.end(); } catch {}
@@ -287,6 +284,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
   }
   throw lastErr || new Error("Timed out connecting to PostgreSQL");
+}
+(async () => {
+  const admin = await connectWithRetry("postgres");
+  try {
+    const r = await admin.query("SELECT 1 FROM pg_database WHERE datname = 'oneuptimedb'");
+    if (r.rowCount === 0) await admin.query("CREATE DATABASE oneuptimedb");
+  } finally {
+    await admin.end();
+  }
+  const db = await connectWithRetry("oneuptimedb");
+  try {
+    try {
+      await db.query('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"');
+    } catch {
+      await db.query(
+        'CREATE OR REPLACE FUNCTION uuid_generate_v4() RETURNS uuid AS $$ SELECT gen_random_uuid(); $$ LANGUAGE SQL;'
+      );
+    }
+  } finally {
+    await db.end();
+  }
 })();
 `;
   await runCommand(nodeBin, ["-e", ensureDbScript], { env: pgEnv });
@@ -777,15 +795,9 @@ export async function startOneUptimeProbe(
 export async function stopAllChildren(
   children: Map<ServiceName, ChildProcess>,
 ): Promise<void> {
-  const order: ServiceName[] = [
-    "testEndpoint",
-    "probe",
-    "app",
-    "clickhouse",
-    "redis",
-    "postgres",
-  ];
-  for (const name of order) {
+  // Phase 1: stop app-level processes first so DB clients disconnect cleanly
+  const appServices: ServiceName[] = ["testEndpoint", "probe", "app"];
+  for (const name of appServices) {
     const child = children.get(name);
     if (!child || child.exitCode !== null) continue;
     try {
@@ -795,10 +807,35 @@ export async function stopAllChildren(
     }
   }
 
-  const deadline = Date.now() + 2200;
+  const appDeadline = Date.now() + 700;
+  while (Date.now() < appDeadline) {
+    if (
+      appServices.every((name) => {
+        const c = children.get(name);
+        return !c || c.exitCode !== null;
+      })
+    ) {
+      break;
+    }
+    await sleep(50);
+  }
+
+  // Phase 2: stop databases (SIGINT triggers PostgreSQL Fast Shutdown so it exits cleanly in <500ms)
+  const dbServices: ServiceName[] = ["clickhouse", "redis", "postgres"];
+  for (const name of dbServices) {
+    const child = children.get(name);
+    if (!child || child.exitCode !== null) continue;
+    try {
+      child.kill(name === "postgres" ? "SIGINT" : "SIGTERM");
+    } catch {
+      // ignore
+    }
+  }
+
+  const deadline = Date.now() + 1700;
   while (Date.now() < deadline) {
     if ([...children.values()].every((c) => c.exitCode !== null)) break;
-    await sleep(100);
+    await sleep(50);
   }
 
   for (const child of children.values()) {

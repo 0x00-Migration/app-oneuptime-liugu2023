@@ -151,10 +151,10 @@ async function prepareNode() {
 }
 
 async function preparePostgres() {
-  const outArchive = path.join(ARCHIVES_DIR, "postgres-linux-x64.tar.xz");
+  const outArchive = path.join(ARCHIVES_DIR, "postgres-linux-x64.tar.gz");
   const cacheOut = path.join(
     CACHE_DIR,
-    `postgres-${VERSIONS.postgres}-linux-x64.tar.xz`,
+    `postgres-${VERSIONS.postgres}-linux-x64.tar.gz`,
   );
   if (!process.env.CI && fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
     fs.copyFileSync(cacheOut, outArchive);
@@ -165,6 +165,7 @@ async function preparePostgres() {
   const tmpOut = `${cacheOut}.tmp`;
 
   // Prefer GitHub Releases (theseus-rs/postgresql-binaries, never 429 on GitHub Actions)
+  // Always repack as gzip (.tar.gz) so runtime extraction only needs `tar -xzf` (no `xz` binary required).
   const rawTarGz = path.join(
     CACHE_DIR,
     `postgresql-${VERSIONS.postgres}-x86_64-unknown-linux-gnu.tar.gz`,
@@ -175,7 +176,7 @@ async function preparePostgres() {
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), "ou-pg-"));
     try {
       await run("tar", ["-xzf", rawTarGz, "--strip-components=1", "-C", stage]);
-      await run("tar", ["-cJf", tmpOut, "-C", stage, "."]);
+      await run("tar", ["-czf", tmpOut, "-C", stage, "."]);
       packed = true;
     } finally {
       fs.rmSync(stage, { recursive: true, force: true });
@@ -194,9 +195,12 @@ async function preparePostgres() {
       `embedded-postgres-${VERSIONS.postgres}.jar`,
     );
     await downloadFile(URLS.postgresJarFallback, rawJar);
-    await run("python3", [
-      "-c",
-      `
+    const tmpTxz = `${tmpOut}.txz`;
+    const stage = fs.mkdtempSync(path.join(os.tmpdir(), "ou-pg-jar-"));
+    try {
+      await run("python3", [
+        "-c",
+        `
 import zipfile, sys
 jar_path, out_path = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(jar_path, "r") as z:
@@ -210,11 +214,17 @@ with zipfile.ZipFile(jar_path, "r") as z:
                 break
             dst.write(chunk)
 `,
-      rawJar,
-      tmpOut,
-    ]);
-    if (process.env.CI) {
-      fs.rmSync(rawJar, { force: true });
+        rawJar,
+        tmpTxz,
+      ]);
+      await run("tar", ["-xJf", tmpTxz, "-C", stage]);
+      await run("tar", ["-czf", tmpOut, "-C", stage, "."]);
+    } finally {
+      fs.rmSync(tmpTxz, { force: true });
+      fs.rmSync(stage, { recursive: true, force: true });
+      if (process.env.CI) {
+        fs.rmSync(rawJar, { force: true });
+      }
     }
   }
 

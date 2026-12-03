@@ -322,6 +322,35 @@ async function buildOneUptimeRuntime(nodeBin) {
   }
 }
 
+async function syncFrontendModulesToPublic(oneuptimeArchive) {
+  // Dopame OS (libacde) requires all <script type="module"> scripts and their dynamic ES module
+  // chunks to be served as local static files from .acde/web/ (copied from public/ by acdev build).
+  const publicRoot = path.join(PROJECT_ROOT, "public");
+  const mapping = [
+    ["packages/App/FeatureSet/Accounts/public/dist", path.join(publicRoot, "accounts", "dist")],
+    ["packages/App/FeatureSet/Dashboard/public/dist", path.join(publicRoot, "dashboard", "dist")],
+    ["packages/App/FeatureSet/StatusPage/public/dist", path.join(publicRoot, "status-page", "dist")],
+  ];
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), "ou-pub-"));
+  try {
+    await run("tar", [
+      "-xzf",
+      oneuptimeArchive,
+      "-C",
+      stage,
+      ...mapping.map(([src]) => src),
+    ]);
+    for (const [src, dst] of mapping) {
+      removeIfExists(dst);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.cpSync(path.join(stage, src), dst, { recursive: true });
+    }
+    console.log("[build] synced Accounts/Dashboard/StatusPage ES module dist/ into public/");
+  } finally {
+    removeIfExists(stage);
+  }
+}
+
 async function main() {
   if (process.env.SKIP_ONEUPTIME_BUILD === "1") {
     console.log("[build] SKIP_ONEUPTIME_BUILD=1, skipping.");
@@ -336,14 +365,16 @@ async function main() {
     path.join(ARCHIVES_DIR, "node-linux-x64.tar.gz"),
   );
   await buildOneUptimeRuntime(nodeBin);
+  await syncFrontendModulesToPublic(path.join(ARCHIVES_DIR, "oneuptime-linux-x64.tar.gz"));
 
   const archiveFiles = [
     "node-linux-x64.tar.gz",
-    "postgres-linux-x64.tar.xz",
+    "postgres-linux-x64.tar.gz",
     "redis-linux-x64.tar.gz",
     "clickhouse-linux-x64.tar.gz",
     "oneuptime-linux-x64.tar.gz",
   ];
+  removeIfExists(path.join(ARCHIVES_DIR, "postgres-linux-x64.tar.xz"));
 
   const archives = {};
   const overallHash = crypto.createHash("sha256");

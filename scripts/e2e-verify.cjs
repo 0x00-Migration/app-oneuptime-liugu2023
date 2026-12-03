@@ -482,16 +482,17 @@ function sleep(ms) {
   );
 
   // Step 14: Verify acde:actions bridge module & agent-callable backend action endpoints
-  const bridgeRes = await reqUnix("GET", "/__acde/actions-bridge.mjs");
+  const bridgeRes = await reqUnix("GET", "/acde-actions-bridge.js");
   if (
     bridgeRes.status !== 200 ||
+    !bridgeRes.text.includes("register_or_login") ||
     !bridgeRes.text.includes("create_http_monitor") ||
     !bridgeRes.text.includes("create_status_page") ||
     !bridgeRes.text.includes("set_test_endpoint_mode") ||
     !bridgeRes.text.includes("get_observability_report") ||
     !bridgeRes.text.includes("run_quick_probe")
   ) {
-    throw new Error(`/__acde/actions-bridge.mjs failed (${bridgeRes.status})`);
+    throw new Error(`/acde-actions-bridge.js failed (${bridgeRes.status})`);
   }
   const actMon = await reqUnix(
     "POST",

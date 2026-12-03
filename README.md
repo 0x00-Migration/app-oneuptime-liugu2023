@@ -14,7 +14,7 @@
 
 ## 改了什么
 
-因上游仓库庞大且赛题要求仅迁核心服务、不含 `ee/`，本仓库在 `oneuptime/` 下仅迁入核心包 `packages/Common`、`packages/App`（仅保留 `Identity`、`BaseAPI`、`Frontend`、`Workers`、`Telemetry/ProbeIngest`、`Notification` 与 `Accounts`/`Dashboard`/`StatusPage` 三个前端，裁剪其余 10 个非核心 FeatureSet、`Tests/`、`Docs/` 及除 `en.json`/`zh-CN.json` 外的其余 17 份大体积翻译包）和 `packages/Probe`，并做了以下最小化适配改动：
+因上游仓库庞大且赛题要求仅迁核心服务、不含 `ee/`，本仓库在 `oneuptime/` 下仅迁入核心包 `packages/Common`、`packages/App`（仅保留 `Identity`、`BaseAPI`、`Frontend`、`Workers`、`Telemetry/ProbeIngest`、`Notification` 与 `Accounts`/`Dashboard`/`StatusPage` 三个前端，裁剪其余 10 个非核心 FeatureSet、`Tests/`、`Docs/` 及除 `en.json`/`zh-CN.json` 外的其余 17 份大体积翻译包）和 `packages/Probe`，并做了以下最小化适配改动（完整逐行差异见 [patches/oneuptime-core-modifications.diff](./patches/oneuptime-core-modifications.diff)）：
 
 1. **`oneuptime/packages/App/Index.ts`**：移除已裁剪的非核心 FeatureSet（`Docs`、`APIReference`、`Install`、`MCP`、`Workflow`、`Runbook`）的静态导入与挂载分支，仅启用核心功能集并以 Community Edition（无 `ee/`）启动。
 2. **`oneuptime/packages/App/FeatureSet/Frontend/Index.ts`、`Common/Server/API/StatusPageAPI.ts`、`Common/Server/API/UserAPI.ts`、`Common/Server/API/UserOnCallLogTimelineAPI.ts`、`Common/Server/Utils/StartServer.ts`**：将原 Docker 容器硬编码路径 `/usr/src/app/...` 与 `/usr/src/Common/...` 改为基于 `__dirname` / `process.cwd()` 的相对路径，使应用可在任意 ACDE 安装目录运行。
@@ -26,9 +26,9 @@
 8. **`oneuptime/packages/Probe/Index.ts`**：新增 `PROBE_CORE_MONITORS_ONLY=true` 开关，单机模式下仅运行核心监控与探针心跳任务（`AliveJob`、`FetchMonitorList`、`FetchMonitorTestList`），跳过 VMware/OpenStack/XCP-ng/StorageArray/NetworkDevice/PacketCapture/SNMP 等非核心重型轮询，避免后台 cron 争用事件循环。
 9. **`oneuptime/packages/Common/Server/Utils/VM/VMRunner.ts`、`Common/package.json`、`Probe/package.json`**：将 `isolated-vm` 改为按需懒加载并移除原生可选依赖 `msnodesqlv8`，避免构建阶段 C++ V8 ABI 编译失败。
 10. **ACDE 适配层与构建打包**：
-   - `server.ts` + `adapter/`（`types.ts`、`process-utils.ts`、`services.ts`、`proxy.ts`、`api-handlers.ts`）：统一编排入口（固定适配 `acdev 1.2.3`，运行在 Bun/Node 下，由 `acde-listen.js` 将 `listen(3000)` 映射至 `$ACDE_APP_SOCKETS/3000.sock`），首次启动离线解压随包服务至 `$ACDE_APP_DATA/runtime/<buildId>/`、随机密钥持久化（`$ACDE_APP_DATA/secrets.json`）、统一拉起全部服务、Nginx 等价路由重写（`/identity`、`/status-page-api/` 等）与 WebSocket（`/realtime`）反向代理，退出时随 `SIGTERM`/`SIGINT` 按序优雅关闭全部子进程。
-   - `adapter/desktop-bar.ts` 与 `adapter/actions-bridge.ts`：为无地址栏的 ACDE 窗口注入语义化顶栏导航条（`Back`、`Dashboard`、`Open Link` 分享链接入口）、同源 `_blank` 链接窗口内打开、4 个内置新功能面板，以及 `acde:actions` 总管调用桥接注册。
-   - `scripts/prepare-binaries.mjs` 与 `scripts/build-all.mjs`：在 `bun install --frozen-lockfile` 的 `postinstall` 阶段构建精简版 OneUptime 前后端并随包打入 Linux x86_64 数据库与运行时压缩包（通过 `acde.config.jsonc` 的 `backend.files: ["runtime-bundle/_oneuptime_bundle"]` 原样拷入 `.acde/backend/runtime-bundle/_oneuptime_bundle/`）。
+   - `server.ts` + `adapter/`（`types.ts`、`process-utils.ts`、`services.ts`、`proxy.ts`、`api-handlers.ts`）：统一编排入口（固定适配 `acdev 1.2.3`，配置 `backend.lifetime: "app"` 保证页间跳转与刷新期间后台服务持续运行不重启；由 `acde-listen.js` 将 `listen(3000)` 映射至 `$ACDE_APP_SOCKETS/3000.sock`），首次启动纯 `tar -xzf` 离线解压随包服务至 `$ACDE_APP_DATA/runtime/<buildId>/`（零 `xz` 运行时依赖）、随机密钥持久化（`$ACDE_APP_DATA/secrets.json`）、统一拉起全部服务、Nginx 等价路由重写（`/identity`、`/status-page-api/` 等）与 WebSocket（`/realtime`）反向代理，退出时先停应用再对 PostgreSQL 发送 `SIGINT`（Fast Shutdown）实现毫秒级无残留优雅关闭。
+   - `adapter/desktop-bar.ts` 与 `public/acde-actions-bridge.js`：为无地址栏的 ACDE 窗口注入语义化顶栏导航条（`Back`、`Dashboard`、`Open Link` 分享链接入口）、同源 `_blank` 链接窗口内打开、4 个内置新功能面板，以及随 `.acde/web/acde-actions-bridge.js` 静态分发的 `acde:actions` 总管调用桥接模块（在 `<head>` 中优先加载以保证冷启动与页间跳转后即时响应）。
+   - `scripts/prepare-binaries.mjs` 与 `scripts/build-all.mjs`：在 `bun install --frozen-lockfile` 的 `postinstall` 阶段构建精简版 OneUptime 前后端，将所有随包数据库与运行时统一打包为 `.tar.gz`（经 `backend.files: ["runtime-bundle/_oneuptime_bundle"]` 打入 `.acde/backend/`），并将 `Accounts`/`Dashboard`/`StatusPage` 的 ES 模块构建产物同步至 `public/{accounts,dashboard,status-page}/dist/`（经 `acdev build` 打入 `.acde/web/` 满足 Dopame OS `libacde` 对 `<script type="module">` 本地静态文件的加载约束）。
 
 ---
 
@@ -54,12 +54,12 @@
 
 ---
 
-## 安装与运行
+## 安装与使用 / 差异与已知问题
 
-### 1. 环境要求（仅构建阶段）
+### 1. 目标系统与环境要求
 
-- Linux `x86_64`（Dopame OS / Ubuntu 22.04+ / 24.04）
-- Bun `>= 1.4`、`acdev`（已固定为 `1.2.3`）、`curl`、`tar`、`xz`、`gcc`、`make`、`python3`（仅构建随包二进制时需要，运行时完全离线自包含）
+- **目标评测与运行系统**：**Dopame OS 1.2.3 稳定版**（Linux `x86_64`，运行时零额外系统依赖，随包压缩包全部采用 `.tar.gz`，仅依赖基础 `tar`）。
+- **构建阶段依赖**：Bun `>= 1.4`、`acdev`（已固定为 `1.2.3`）、`curl`、`tar`、`xz`、`gcc`、`make`、`python3`（仅构建随包二进制时需要，运行时完全离线自包含）。
 
 ### 2. 构建与打包
 
@@ -166,14 +166,22 @@ acdev build
   - 启动页使用 `<main aria-live="polite">` 与 `role="alert"` 明确以文字展示各服务启动状态与错误原因。
   - `adapter/desktop-bar.ts` 通过 `MutationObserver` 自动为 OneUptime 原页面中缺失可读文字与 `aria-label` 的纯图标按钮补齐语义标签（从 `title`、`data-testid`、`name` 或 `<svg><title>` 提取），并接管同源 `_blank` 状态页链接为同窗口跳转，使总管 AI 仅靠语义元素即可顺序完成注册登录、建监控、触发故障与查看状态页全流程。
 - **总管能调用（`acde.config.jsonc` `actions` + `acde:actions`）**：
-  - 应用在 `acde.config.jsonc` 的 `actions` 中声明了 **5 个功能**（覆盖 HTTP 监控创建、失败自动建故障演练、状态页创建与监控挂载、实时巡检报告、即时 HTTP 探测），并由所有页面及启动页加载的 `/__acde/actions-bridge.mjs`（`adapter/actions-bridge.ts`）通过 `acde:actions` 注册对应处理函数（支持 `call.signal` 取消、`call.progress` 进度汇报、严格入参校验及 `{ ok: true, output }` / `{ error: { code, message } }` 规范返回）：
-    1. **`create_http_monitor`**：新建 HTTP(API) 监控并默认开启失败自动建故障（参数：`name`、`url?`、`method?`、`projectId?`、`monitoringInterval?`、`createIncidentOnFailure?`；留空 `url` 自动使用内置测试接口，留空 `projectId` 自动选用或创建默认项目）。
-    2. **`create_status_page`**：新建状态页并自动挂载指定监控或项目全部监控（参数：`name`、`description?`、`projectId?`、`monitorIds?`、`isPublic?`、`openInWindow?`；返回 `statusPageId`、`/status-page/<id>` 路径和已挂载监控数）。
-    3. **`set_test_endpoint_mode`**：控制内置本地 HTTP 测试接口响应状态码与延迟（参数：`statusCode`、`delayMs?`、`resetHits?`；可一键切为 `500` 模拟接口故障触发自动建故障，或切回 `200` 恢复）。
-    4. **`get_observability_report`**（只读 `readOnly`）：查询项目、监控最新状态、自动创建的故障列表、状态页列表与 Markdown/JSON 运维简报（参数：`projectId?`）。
-    5. **`run_quick_probe`**（只读 `readOnly`）：对目标 HTTP/HTTPS 接口发起即时探测，返回状态码、延迟（ms）、响应头与响应体预览（参数：`url?`、`method?`）。
+  - 应用在 `acde.config.jsonc` 的 `actions` 中声明了 **6 个功能**（完整覆盖核心功能清单的注册登录、HTTP 监控创建、失败自动建故障演练、状态页创建与监控挂载、实时巡检报告与即时 HTTP 探测），并由所有页面及启动页 `<head>` 中加载的本地静态模块 `/acde-actions-bridge.js`（`public/acde-actions-bridge.js`）通过 `acde:actions` 注册对应处理函数（支持冷启动等待、`call.signal` 取消、`call.progress` 进度汇报、`longRunning: true` 标注、严格入参校验及 `{ ok: true, output }` / `{ error: { code, message } }` 规范返回）：
+    1. **`register_or_login`**（`longRunning: true`）：注册新账号或使用已有账号登录并写入同源会话 Cookie（参数：`email`、`password`、`name?`、`companyName?`、`mode?`、`navigateToDashboard?`）。
+       - 示例自然语言调用：*“帮我用 admin@example.com 和密码 TestPassword123! 注册并登录 OneUptime。”*
+    2. **`create_http_monitor`**（`longRunning: true`）：新建 HTTP(API) 监控并默认开启失败自动建故障（参数：`name`、`url?`、`method?`、`projectId?`、`monitoringInterval?`、`createIncidentOnFailure?`；留空 `url` 自动使用内置测试接口，留空 `projectId` 自动选用或创建默认项目）。
+       - 示例自然语言调用：*“帮我给内置测试接口创建一个名为 Local API Health 的 HTTP 监控，监控失败时自动建故障。”*
+    3. **`create_status_page`**（`longRunning: true`）：新建状态页并自动挂载指定监控或项目全部监控（参数：`name`、`description?`、`projectId?`、`monitorIds?`、`isPublic?`、`openInWindow?`；返回 `statusPageId`、`/status-page/<id>` 路径和已挂载监控数）。
+       - 示例自然语言调用：*“帮我建一个名为 Main Status Page 的公开状态页，把项目里的监控都放上去并打开它。”*
+    4. **`set_test_endpoint_mode`**：控制内置本地 HTTP 测试接口响应状态码与延迟（参数：`statusCode`、`delayMs?`、`resetHits?`；可一键切为 `500` 模拟接口故障触发自动建故障，或切回 `200` 恢复）。
+       - 示例自然语言调用：*“把 OneUptime 的内置测试接口状态码改成 500 来模拟接口故障。”*
+    5. **`get_observability_report`**（只读 `readOnly`）：查询项目、监控最新状态、自动创建的故障列表、状态页列表与 Markdown/JSON 运维简报（参数：`projectId?`）。
+       - 示例自然语言调用：*“查看当前 OneUptime 的监控状态、故障列表和状态页汇总报告。”*
+    6. **`run_quick_probe`**（只读 `readOnly`）：对目标 HTTP/HTTPS 接口发起即时探测，返回状态码、延迟（ms）、响应头与响应体预览（参数：`url?`、`method?`）。
+       - 示例自然语言调用：*“立即探测一下内置测试接口当前的 HTTP 状态码和响应延迟。”*
   - 本地调试示例（`acdev 1.2.3`）：
     ```bash
+    acdev action oneuptime register_or_login '{"email":"admin@example.com","password":"TestPassword123!"}'
     acdev action oneuptime create_http_monitor '{"name":"Test API Monitor"}'
     acdev action oneuptime create_status_page '{"name":"Main Status Page","openInWindow":true}'
     acdev action oneuptime set_test_endpoint_mode '{"statusCode":500}'

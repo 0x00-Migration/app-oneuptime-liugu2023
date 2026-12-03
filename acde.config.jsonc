@@ -14,6 +14,53 @@
   "schemes": [],
   "actions": [
     {
+      "name": "register_or_login",
+      "description": "在 OneUptime 中注册新账号或使用已有账号登录，自动写入浏览器会话 Cookie；mode 为 auto（默认）时优先尝试注册，若账号已存在则自动登录。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "账号邮箱，例如 admin@example.com"
+          },
+          "password": {
+            "type": "string",
+            "description": "账号密码（至少 8 位）"
+          },
+          "name": {
+            "type": "string",
+            "description": "用户显示名称（注册时使用，默认 OneUptime User）"
+          },
+          "companyName": {
+            "type": "string",
+            "description": "组织或公司名称（注册时使用，默认 OneUptime Local）"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["auto", "register", "login"],
+            "description": "操作模式：auto（默认，未注册则注册并登录）、register（仅注册并登录）或 login（仅登录）"
+          },
+          "navigateToDashboard": {
+            "type": "boolean",
+            "description": "登录成功后是否在窗口中跳转到控制台 /dashboard，默认 true"
+          }
+        },
+        "required": ["email", "password"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "email": { "type": "string" },
+          "action": { "type": "string" },
+          "loggedIn": { "type": "boolean" }
+        }
+      },
+      "annotations": {
+        "destructive": false
+      },
+      "longRunning": true
+    },
+    {
       "name": "create_http_monitor",
       "description": "在当前登录用户的 OneUptime 项目中新建一个 HTTP(API) 监控，并默认开启监控失败时自动创建故障（Incident）。若不传 url，则自动监控内置的本地 HTTP 测试接口；若不传 projectId，则自动使用首个项目（无项目时自动创建默认项目）。",
       "inputSchema": {
@@ -59,7 +106,8 @@
       },
       "annotations": {
         "destructive": false
-      }
+      },
+      "longRunning": true
     },
     {
       "name": "create_status_page",
@@ -108,7 +156,8 @@
       },
       "annotations": {
         "destructive": false
-      }
+      },
+      "longRunning": true
     },
     {
       "name": "set_test_endpoint_mode",
@@ -214,6 +263,7 @@
   "backend": {
     "entry": "server.ts",
     "port": 3000,
+    "lifetime": "app",
     "files": ["runtime-bundle/_oneuptime_bundle"]
   }
 }
