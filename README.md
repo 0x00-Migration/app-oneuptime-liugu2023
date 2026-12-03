@@ -23,8 +23,9 @@
 5. **`oneuptime/packages/Common/Server/Infrastructure/Redis.ts`**：支持通过 `REDIS_UNIX_SOCKET` 将 `ioredis` 与 BullMQ 队列连接切换为 `path` 模式的纯 AF_UNIX 套接字连接。
 6. **`oneuptime/packages/Common/Server/Utils/DataSource/EgressGuard.ts`**：新增 `PROBE_ALLOW_LOOPBACK_MONITORS=true` 开关，允许随包内置的 `Local Probe` 探测本机测试接口（`127.0.0.1` / `localhost` / `::1`）。
 7. **`oneuptime/packages/App/FeatureSet/Telemetry/Index.ts`**：支持 `DISABLE_GRPC_SERVER=true` 与 `MQTT_INGEST_ENABLED=false`，避免启动时占用固定端口 `4317`/`1883`。
-8. **`oneuptime/packages/Common/Server/Utils/VM/VMRunner.ts`、`Common/package.json`、`Probe/package.json`**：将 `isolated-vm` 改为按需懒加载并移除原生可选依赖 `msnodesqlv8`，避免构建阶段 C++ V8 ABI 编译失败。
-9. **ACDE 适配层与构建打包**：
+8. **`oneuptime/packages/Probe/Index.ts`**：新增 `PROBE_CORE_MONITORS_ONLY=true` 开关，单机模式下仅运行核心监控与探针心跳任务（`AliveJob`、`FetchMonitorList`、`FetchMonitorTestList`），跳过 VMware/OpenStack/XCP-ng/StorageArray/NetworkDevice/PacketCapture/SNMP 等非核心重型轮询，避免后台 cron 争用事件循环。
+9. **`oneuptime/packages/Common/Server/Utils/VM/VMRunner.ts`、`Common/package.json`、`Probe/package.json`**：将 `isolated-vm` 改为按需懒加载并移除原生可选依赖 `msnodesqlv8`，避免构建阶段 C++ V8 ABI 编译失败。
+10. **ACDE 适配层与构建打包**：
    - `server.ts`：统一编排入口，首次启动离线解压随包二进制至 `$ACDE_APP_DATA/runtime/<buildId>/`、动态生成并持久化随机密钥（`$ACDE_APP_DATA/secrets.json`）、统一拉起全部服务、实现 Nginx 等价路由重写（`/identity`、`/status-page-api/` 等）与 WebSocket（`/realtime`）反向代理，并在退出时按序优雅关闭全部子进程。
    - `desktop-bar.ts`：为无地址栏的 ACDE 窗口注入语义化顶栏导航条（`Back`、`Dashboard`、`Open Link` 分享链接入口）、同源 `_blank` 链接窗口内打开以及 4 个内置新功能面板。
    - `scripts/prepare-binaries.mjs` 与 `scripts/build-all.mjs`：在 `bun install --frozen-lockfile` 的 `postinstall` 阶段构建精简版 OneUptime 前后端并随包打入 Linux x86_64 数据库与运行时压缩包（通过 `acde.config.jsonc` 的 `public: "runtime-bundle"` 进入 `.acde/web/_oneuptime_bundle/`）。
@@ -49,7 +50,72 @@
 
 ### 现场安装的
 
-- 无。所有依赖服务（PostgreSQL、Redis、ClickHouse、Node.js、OneUptime App & Probe）均随包离线自带。
+- 无。所有依赖服务（PostgreSQL、Redis、ClickHouse、Node.js、OneUptime App & Probe）均随包离线自带，在干净 Dopame OS 上安装本应用后即可独立运行，无需额外装数据库、改配置或手动敲命令。
+
+---
+
+## 安装与运行
+
+### 1. 环境要求（仅构建阶段）
+
+- Linux `x86_64`（Dopame OS / Ubuntu 22.04+ / 24.04）
+- Bun `>= 1.4`、`acdev`（兼容 `0.1.3` 与 `2.0.7`）、`curl`、`tar`、`xz`、`gcc`、`make`、`python3`（仅构建随包二进制时需要，运行时完全离线自包含）
+
+### 2. 构建与打包
+
+```bash
+git clone https://github.com/0x00-Migration/app-oneuptime-liugu2023.git
+cd app-oneuptime-liugu2023
+
+# 自动下载/编译随包数据库与运行时，构建 Accounts / Dashboard / StatusPage 前端并预编译服务端
+bun install --frozen-lockfile
+
+# 检查配置与能力声明
+acdev check --platform linux
+
+# 产出可安装的 ACDE 应用包到 .acde/
+acdev build
+```
+
+### 3. 安装与运行
+
+- **在 Dopame OS 桌面安装并打开**：
+  ```bash
+  acdev install
+  ```
+  安装后直接从桌面点击 **OneUptime** 图标启动即可。
+- **开发调试模式运行**：
+  ```bash
+  acdev dev          # 有图形桌面时直接打开窗口
+  acdev dev --headless # 无图形界面时后台运行
+  ```
+- **直接独立验证已构建的后端包（模拟 ACDE 运行时）**：
+  ```bash
+  mkdir -p /tmp/ou-sock /tmp/ou-data
+  (cd .acde/backend && \
+    ACDE_APP_ID=oneuptime \
+    ACDE_APP_DATA=/tmp/ou-data \
+    ACDE_APP_SOCKETS=/tmp/ou-sock \
+    PORT=3000 NODE_ENV=production \
+    bun --preload ./acde-listen.js ./server.js)
+  ```
+  待 `curl --unix-socket /tmp/ou-sock/3000.sock http://acde.local/__acde/status` 返回 `"ready": true` 后，可运行一键端到端验收脚本：
+  ```bash
+  RUNTIME=$(ls -d /tmp/ou-data/runtime/* | head -n 1)
+  "$RUNTIME/node/bin/node" scripts/e2e-verify.cjs /tmp/ou-sock/3000.sock "$RUNTIME/oneuptime"
+  ```
+
+### 4. 启动耗时与数据持久化说明
+
+- **首次启动**：需要解压随包压缩包、初始化 PostgreSQL 数据目录并执行全套 PostgreSQL Schema 迁移与 ClickHouse 分析表/物化视图创建，约需 **1–2 分钟**。期间应用窗口会展示实时启动进度页（自动轮询 `/__acde/status` 显示 5 项服务状态，不会白屏），就绪后自动跳转到 `/accounts/register`。
+- **关闭再打开（数据不丢）**：所有数据（PostgreSQL 数据库、Redis AOF、ClickHouse 数据表、随机生成的加密与探针密钥 `secrets.json`、解压缓存）一律保存在 `$ACDE_APP_DATA` 中。关闭窗口退出后重新打开应用，无需重新解压和迁移，约 **30–60 秒** 就绪，原账号、项目、监控、故障、值班策略与状态页全部保留。
+
+### 5. 与原项目的差异及已知限制
+
+- **仅 Community Edition（无 `ee/`）**：按赛题要求不包含企业版目录 `ee/`，SCIM、企业备份、企业计费等能力未包含。
+- **核心服务裁剪**：仅保留监控、故障、值班、状态页、日志与追踪（OTLP）核心服务与 `Accounts`/`Dashboard`/`StatusPage` 前端；裁剪了 `Home` 官网、`Docs` 文档、`APIReference`、`AdminDashboard`、`PublicDashboard`、`MobileApp`、`CLI`、`Runner`、`Nginx`、`Workflow`、`Runbook`、`MCP` 以及除 `en`/`zh-CN` 外的其余 17 种语言包。
+- **监控探针范围**：内置 `Local Probe` 默认启用 `PROBE_CORE_MONITORS_ONLY=true`，完整支持 HTTP/API/Website/Ping/Port/SSL 等核心监控并允许探测本地 `127.0.0.1` 测试接口；未打包 Chromium/Firefox 浏览器（因此不包含 Synthetic 浏览器合成监控），也未开启 VMware/OpenStack/SNMP/Syslog/NetFlow 采集。
+- **外部通知与登录**：未预置 SMTP/Twilio/Slack 等第三方外部通知凭证（可在 Dashboard 设置页自行配置）；首次自托管注册免邮箱验证即可直接登录使用。
 
 ---
 

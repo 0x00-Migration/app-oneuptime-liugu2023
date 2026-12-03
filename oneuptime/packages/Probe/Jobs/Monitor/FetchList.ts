@@ -291,60 +291,74 @@ export async function probeMonitorWithDeadline(
 }
 
 const InitJob: VoidFunction = (): void => {
+  const triggerWorkers: () => Promise<void> = async (): Promise<void> => {
+    try {
+      let workers: number = 0;
+
+      while (workers < PROBE_MONITORING_WORKERS) {
+        workers++;
+
+        const currentWorker: number = workers;
+
+        if (workerRunsInProgress.has(currentWorker)) {
+          logger.debug(
+            `Worker ${currentWorker} is still fetching from a previous tick. Skipping this tick for it.`,
+          );
+          continue;
+        }
+
+        workerRunsInProgress.add(currentWorker);
+
+        logger.debug(`Starting worker ${currentWorker}`);
+
+        try {
+          new FetchListAndProbe("Worker " + currentWorker, currentWorker)
+            .run()
+            .catch((err: unknown) => {
+              logger.error(`Worker ${currentWorker} failed: `);
+              logger.error(err);
+            })
+            .finally(() => {
+              // Free the slot for the next tick — failures included.
+              workerRunsInProgress.delete(currentWorker);
+            });
+        } catch (err) {
+          /*
+           * Nothing above is expected to throw synchronously, but a slot
+           * marked busy for a worker that never actually started would be
+           * lost for the lifetime of the process — exactly the leak this
+           * guard exists to prevent.
+           */
+          workerRunsInProgress.delete(currentWorker);
+          logger.error(`Worker ${currentWorker} failed to start: `);
+          logger.error(err);
+        }
+      }
+    } catch (err) {
+      logger.error("Starting workers failed");
+      logger.error(err);
+    }
+  };
+
+  if (process.env["PROBE_CORE_MONITORS_ONLY"] === "true") {
+    // In single-machine desktop mode, use a drift-resistant interval instead of
+    // node-cron's minute tick (which skips ticks on VM/host timer jitter) and
+    // avoid the 45s fleet stagger so due monitors are always checked promptly.
+    void triggerWorkers();
+    const pollTimer: ReturnType<typeof setInterval> = setInterval(() => {
+      void triggerWorkers();
+    }, 15 * 1000);
+    pollTimer.unref?.();
+    return;
+  }
+
   BasicCron({
     jobName: "Probe:MonitorFetchList",
     options: {
       schedule: EVERY_MINUTE,
       runOnStartup: true,
     },
-    runFunction: async () => {
-      try {
-        let workers: number = 0;
-
-        while (workers < PROBE_MONITORING_WORKERS) {
-          workers++;
-
-          const currentWorker: number = workers;
-
-          if (workerRunsInProgress.has(currentWorker)) {
-            logger.debug(
-              `Worker ${currentWorker} is still fetching from a previous tick. Skipping this tick for it.`,
-            );
-            continue;
-          }
-
-          workerRunsInProgress.add(currentWorker);
-
-          logger.debug(`Starting worker ${currentWorker}`);
-
-          try {
-            new FetchListAndProbe("Worker " + currentWorker, currentWorker)
-              .run()
-              .catch((err: unknown) => {
-                logger.error(`Worker ${currentWorker} failed: `);
-                logger.error(err);
-              })
-              .finally(() => {
-                // Free the slot for the next tick — failures included.
-                workerRunsInProgress.delete(currentWorker);
-              });
-          } catch (err) {
-            /*
-             * Nothing above is expected to throw synchronously, but a slot
-             * marked busy for a worker that never actually started would be
-             * lost for the lifetime of the process — exactly the leak this
-             * guard exists to prevent.
-             */
-            workerRunsInProgress.delete(currentWorker);
-            logger.error(`Worker ${currentWorker} failed to start: `);
-            logger.error(err);
-          }
-        }
-      } catch (err) {
-        logger.error("Starting workers failed");
-        logger.error(err);
-      }
-    },
+    runFunction: triggerWorkers,
   });
 };
 
@@ -385,17 +399,25 @@ export class FetchListAndProbe {
      * moment every minute, which put a one-minute monitor's checks 15 to 105
      * seconds apart.
      */
-    const offsetMs: number = getWorkerFetchOffsetMs(this.workerNumber);
+    const offsetMs: number =
+      process.env["PROBE_CORE_MONITORS_ONLY"] === "true"
+        ? 0
+        : getWorkerFetchOffsetMs(this.workerNumber);
     const tickMs: number = Date.now();
     const minuteStartMs: number = Math.floor(tickMs / 60000) * 60000;
-    const waitMs: number = ProbeFetchMoments.getWaitMs({
-      offsetMs: offsetMs,
-      nowMs: tickMs,
-    });
-    logger.debug(
-      `${this.workerName} waits ${waitMs} ms for its moment of the minute.`,
-    );
-    await Sleep.sleep(waitMs);
+    const waitMs: number =
+      process.env["PROBE_CORE_MONITORS_ONLY"] === "true"
+        ? 0
+        : ProbeFetchMoments.getWaitMs({
+            offsetMs: offsetMs,
+            nowMs: tickMs,
+          });
+    if (waitMs > 0) {
+      logger.debug(
+        `${this.workerName} waits ${waitMs} ms for its moment of the minute.`,
+      );
+      await Sleep.sleep(waitMs);
+    }
 
     const askedAt: number = Date.now();
     let handedOut: number = 0;

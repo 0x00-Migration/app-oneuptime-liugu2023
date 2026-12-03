@@ -35,6 +35,7 @@ interface Ports {
   chNative: number;
   chKeeper: number;
   chRaft: number;
+  chInterserver: number;
   app: number;
   probe: number;
   testEndpoint: number;
@@ -289,7 +290,7 @@ async function ensureRuntimeExtracted(): Promise<{
   };
 }
 
-// Allocate 9 free loopback TCP ports via an unpatched child Node process
+// Allocate 10 free loopback TCP ports via an unpatched child Node process
 // (server.ts itself runs under acde-listen.js which turns listen() into unix sockets).
 async function allocateFreePorts(nodeBin: string): Promise<Ports> {
   const script = `
@@ -307,16 +308,16 @@ function getPort() {
 }
 (async () => {
   const held = [];
-  for (let i = 0; i < 9; i++) held.push(await getPort());
+  for (let i = 0; i < 10; i++) held.push(await getPort());
   const ports = held.map(h => h.port);
   await Promise.all(held.map(h => new Promise(r => h.server.close(r))));
   process.stdout.write(JSON.stringify(ports));
 })();
 `;
   const { stdout } = await runCommand(nodeBin, ["-e", script]);
-  const [pg, redis, chHttp, chNative, chKeeper, chRaft, app, probe, testEndpoint] =
+  const [pg, redis, chHttp, chNative, chKeeper, chRaft, chInterserver, app, probe, testEndpoint] =
     JSON.parse(stdout) as number[];
-  return { pg, redis, chHttp, chNative, chKeeper, chRaft, app, probe, testEndpoint };
+  return { pg, redis, chHttp, chNative, chKeeper, chRaft, chInterserver, app, probe, testEndpoint };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -682,6 +683,7 @@ async function startClickHouse(
   nativePort: number,
   keeperPort: number,
   raftPort: number,
+  interserverPort: number,
   secrets: Secrets,
   logsDir: string,
 ): Promise<void> {
@@ -716,6 +718,7 @@ async function startClickHouse(
     <default>
       <max_memory_usage>2147483648</max_memory_usage>
       <load_balancing>random</load_balancing>
+      <async_insert_busy_timeout_ms>1000</async_insert_busy_timeout_ms>
     </default>
   </profiles>
   <users>
@@ -758,6 +761,8 @@ async function startClickHouse(
   </logger>
   <http_port>${httpPort}</http_port>
   <tcp_port>${nativePort}</tcp_port>
+  <interserver_http_host>127.0.0.1</interserver_http_host>
+  <interserver_http_port>${interserverPort}</interserver_http_port>
   <listen_host>127.0.0.1</listen_host>
   <max_connections>128</max_connections>
   <keep_alive_timeout>10</keep_alive_timeout>
@@ -1020,7 +1025,8 @@ async function startOneUptimeProbe(
     PROBE_DESCRIPTION: "Built-in OneUptime HTTP Monitoring Probe",
     PROBE_KEY: secrets.probeKey,
     REGISTER_PROBE_KEY: secrets.registerProbeKey,
-    PROBE_MONITORING_WORKERS: "4",
+    PROBE_CORE_MONITORS_ONLY: "true",
+    PROBE_MONITORING_WORKERS: "2",
     PROBE_MONITOR_FETCH_LIMIT: "20",
     PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: "true",
     PROBE_ALLOW_LOOPBACK_MONITORS: "true",
@@ -1729,6 +1735,7 @@ async function bootStack(): Promise<void> {
         ports.chNative,
         ports.chKeeper,
         ports.chRaft,
+        ports.chInterserver,
         secrets,
         logsDir,
       ),

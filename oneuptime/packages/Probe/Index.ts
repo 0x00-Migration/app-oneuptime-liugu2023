@@ -177,82 +177,85 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       AliveJob();
       FetchMonitorList();
       FetchMonitorTestList();
-      FetchDiscoveryScans();
-      // Device-owned polling: walk this probe's assigned NetworkDevices.
-      FetchNetworkDeviceList();
-      // On-demand ping / traceroute the dashboard asked this probe to run.
-      FetchNetworkDeviceDiagnostics();
 
-      /*
-       * Packet captures: what this probe can capture on, reported whether
-       * or not captures are on, and - only when PROBE_PACKET_CAPTURE_ENABLED
-       * is true - the captures the dashboard asks for.
-       */
-      ReportPacketCaptureCapability();
-      FetchPacketCaptures();
+      if (process.env["PROBE_CORE_MONITORS_ONLY"] !== "true") {
+        FetchDiscoveryScans();
+        // Device-owned polling: walk this probe's assigned NetworkDevices.
+        FetchNetworkDeviceList();
+        // On-demand ping / traceroute the dashboard asked this probe to run.
+        FetchNetworkDeviceDiagnostics();
 
-      /*
-       * vCenters this probe collects with the read-only account saved in
-       * OneUptime - VMware monitoring without an agent - and the connection
-       * tests people start from the dashboard.
-       */
-      FetchVMwareWork();
+        /*
+         * Packet captures: what this probe can capture on, reported whether
+         * or not captures are on, and - only when PROBE_PACKET_CAPTURE_ENABLED
+         * is true - the captures the dashboard asks for.
+         */
+        ReportPacketCaptureCapability();
+        FetchPacketCaptures();
 
-      // Storage arrays read from their management server (#11004).
-      FetchStorageArrayWork();
+        /*
+         * vCenters this probe collects with the read-only account saved in
+         * OneUptime - VMware monitoring without an agent - and the connection
+         * tests people start from the dashboard.
+         */
+        FetchVMwareWork();
 
-      /*
-       * XCP-ng pools this probe reads with the secrets saved in OneUptime -
-       * through a Xen Orchestra, or a pool's own XAPI - with no agent to
-       * run, and the connection tests people start from the dashboard.
-       */
-      FetchXcpNgWork();
+        // Storage arrays read from their management server (#11004).
+        FetchStorageArrayWork();
 
-      /*
-       * OpenStack clouds this probe collects with the credential saved in OneUptime:
-       * OpenStack monitoring without an agent, and its connection tests.
-       */
-      FetchOpenStackWork();
+        /*
+         * XCP-ng pools this probe reads with the secrets saved in OneUptime -
+         * through a Xen Orchestra, or a pool's own XAPI - with no agent to
+         * run, and the connection tests people start from the dashboard.
+         */
+        FetchXcpNgWork();
 
-      /*
-       * What a user would meet at those clouds, from outside: the API checks, and for a cloud that
-       * opted in, a server made, waited for and deleted in a project of its own.
-       */
-      FetchOpenStackChecks();
+        /*
+         * OpenStack clouds this probe collects with the credential saved in OneUptime:
+         * OpenStack monitoring without an agent, and its connection tests.
+         */
+        FetchOpenStackWork();
 
-      /*
-       * Databases Data Security scans from inside this network, each with
-       * the connection string in the environment variable its store names.
-       */
-      ScanDataSecurityDatabases();
+        /*
+         * What a user would meet at those clouds, from outside: the API checks, and for a cloud that
+         * opted in, a server made, waited for and deleted in a project of its own.
+         */
+        FetchOpenStackChecks();
 
-      /*
-       * The table health of databases Data Observability collects from
-       * inside this network: catalogs only, with the same variables.
-       */
-      CollectDataObservabilityTableHealth();
+        /*
+         * Databases Data Security scans from inside this network, each with
+         * the connection string in the environment variable its store names.
+         */
+        ScanDataSecurityDatabases();
 
-      // Optional SNMP trap receiver (PROBE_SNMP_TRAP_RECEIVER_ENABLED).
-      SnmpTrapReceiver.start();
+        /*
+         * The table health of databases Data Observability collects from
+         * inside this network: catalogs only, with the same variables.
+         */
+        CollectDataObservabilityTableHealth();
 
-      /*
-       * Every thirty seconds: the receiver reported to OneUptime - on or
-       * off, its SNMPv3 engine ID and the SNMPv3 traps it refused - and the
-       * SNMPv3 users of this probe's devices handed back to it.
-       */
-      SyncSnmpTrapReceiver();
+        // Optional SNMP trap receiver (PROBE_SNMP_TRAP_RECEIVER_ENABLED).
+        SnmpTrapReceiver.start();
 
-      /*
-       * Syslog receiver: UDP and TCP 5140. On unless
-       * PROBE_SYSLOG_RECEIVER_ENABLED=false.
-       */
-      SyslogReceiver.start();
+        /*
+         * Every thirty seconds: the receiver reported to OneUptime - on or
+         * off, its SNMPv3 engine ID and the SNMPv3 traps it refused - and the
+         * SNMPv3 users of this probe's devices handed back to it.
+         */
+        SyncSnmpTrapReceiver();
 
-      /*
-       * Flow collector: NetFlow v5/v9, IPFIX and sFlow on UDP 2055, 4739
-       * and 6343. On unless PROBE_NETFLOW_RECEIVER_ENABLED=false.
-       */
-      NetFlowReceiver.start();
+        /*
+         * Syslog receiver: UDP and TCP 5140. On unless
+         * PROBE_SYSLOG_RECEIVER_ENABLED=false.
+         */
+        SyslogReceiver.start();
+
+        /*
+         * Flow collector: NetFlow v5/v9, IPFIX and sFlow on UDP 2055, 4739
+         * and 6343. On unless PROBE_NETFLOW_RECEIVER_ENABLED=false.
+         */
+        NetFlowReceiver.start();
+      }
 
       await Register.reportIfOffline();
     } catch (err) {
