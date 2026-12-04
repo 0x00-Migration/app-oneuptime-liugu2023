@@ -479,8 +479,6 @@ function buildClickHouseConfigXml(opts: {
   <max_server_memory_usage_to_ram_ratio>${opts.memRatio}</max_server_memory_usage_to_ram_ratio>
   <mark_cache_size>33554432</mark_cache_size>
   <uncompressed_cache_size>0</uncompressed_cache_size>
-  <background_pool_size>2</background_pool_size>
-  <background_schedule_pool_size>4</background_schedule_pool_size>
   <path>${opts.chData}/</path>
   <tmp_path>${opts.chTmp}/</tmp_path>
   <user_files_path>${opts.chUserFiles}/</user_files_path>
