@@ -192,22 +192,6 @@ export const DESKTOP_BAR_JS = `(function () {
       });
     }
 
-    async function openLocalPath(targetPath, feedbackEl) {
-      try {
-        var r = await fetch('/__acde/open-path', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: targetPath })
-        });
-        if (!r.ok && feedbackEl) {
-          feedbackEl.textContent = '无法调用系统打开，路径已复制到剪贴板: ' + targetPath;
-        }
-      } catch (_) {}
-      if (navigator.clipboard && targetPath) {
-        navigator.clipboard.writeText(targetPath).catch(function () {});
-      }
-    }
-
     async function saveExportFile(filename, content, statusEl) {
       if (statusEl) {
         statusEl.textContent = statusEl.textContent.replace(/ \\| (Saved|Save failed|Copied).*$/, '') + ' | Saving ' + filename + '...';
@@ -222,33 +206,32 @@ export const DESKTOP_BAR_JS = `(function () {
         if (!r.ok || d.error) {
           throw new Error(d.error || ('HTTP ' + r.status));
         }
-        if (navigator.clipboard && content) {
-          navigator.clipboard.writeText(content).catch(function () {});
-        }
         var oldCard = document.getElementById('ou-save-success-card');
         if (oldCard) oldCard.remove();
         var card = document.createElement('div');
         card.id = 'ou-save-success-card';
         card.className = 'ou-save-card';
         card.innerHTML =
-          '<div><strong>保存成功</strong> (' + Math.max(1, Math.round(d.sizeBytes / 1024)) + ' KB)：<code>' + escapeHtml(d.savedPath) + '</code></div>' +
+          '<div><strong>保存成功</strong> (' + Math.max(1, Math.round(d.sizeBytes / 1024)) + ' KB)：</div>' +
+          '<input id="ou-saved-path-input" type="text" readonly value="' + escapeHtml(d.savedPath) + '" style="margin-top:6px;" />' +
           '<div class="ou-save-actions">' +
-            '<button type="button" class="primary" id="ou-open-saved-file">打开文件</button>' +
-            '<button type="button" id="ou-open-saved-dir">打开文件夹</button>' +
+            '<button type="button" class="primary" id="ou-copy-saved-path">复制路径</button>' +
           '</div>' +
-          '<div id="ou-open-feedback" style="margin-top:6px;font-size:11px;color:#86efac;"></div>';
+          '<div id="ou-copy-feedback" style="margin-top:6px;font-size:11px;color:#86efac;"></div>';
         if (statusEl && statusEl.parentNode) {
           statusEl.parentNode.insertBefore(card, statusEl.nextSibling);
           statusEl.textContent =
             statusEl.textContent.replace(/ \\| (Saving|Saved|Save failed|Copied).*$/, '') +
             ' | Saved: ' + d.filename;
         }
-        var fb = document.getElementById('ou-open-feedback');
-        document.getElementById('ou-open-saved-file').onclick = function () {
-          openLocalPath(d.savedPath, fb);
-        };
-        document.getElementById('ou-open-saved-dir').onclick = function () {
-          openLocalPath(d.savedDir, fb);
+        var fb = document.getElementById('ou-copy-feedback');
+        document.getElementById('ou-copy-saved-path').onclick = function () {
+          var pathInput = document.getElementById('ou-saved-path-input');
+          if (pathInput) pathInput.select();
+          if (navigator.clipboard && d.savedPath) {
+            navigator.clipboard.writeText(d.savedPath).catch(function () {});
+          }
+          if (fb) fb.textContent = '已复制路径：' + d.savedPath;
         };
       } catch (e) {
         if (statusEl) {

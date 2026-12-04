@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -177,31 +176,6 @@ export async function handleSaveExport(
       persistentPath,
       sizeBytes: Buffer.byteLength(body.content, "utf8"),
     });
-  } catch (err) {
-    sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
-  }
-}
-
-export async function handleOpenPath(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-): Promise<void> {
-  try {
-    const body = parseJsonBody<{ path?: string }>(await readRequestBody(req));
-    const targetPath = (body?.path || "").trim();
-    if (!targetPath || !fs.existsSync(targetPath)) {
-      sendJson(res, 404, { error: "Path not found" });
-      return;
-    }
-    const child = spawn("xdg-open", [targetPath], {
-      detached: true,
-      stdio: "ignore",
-    });
-    child.on("error", () => {
-      // ignore if xdg-open unavailable in sandbox
-    });
-    child.unref();
-    sendJson(res, 200, { ok: true, opened: targetPath });
   } catch (err) {
     sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
   }

@@ -9,7 +9,6 @@ import {
   handleActionCreateStatusPage,
   handleDiagnostics,
   handleExportReport,
-  handleOpenPath,
   handleQuickProbe,
   handleSaveExport,
   handleTestEndpointProxy,
@@ -330,10 +329,6 @@ const server = http.createServer((req, res) => {
   }
   if (url === "/__acde/save-export" && req.method === "POST") {
     void handleSaveExport(req, res, DATA_ROOT);
-    return;
-  }
-  if (url === "/__acde/open-path" && req.method === "POST") {
-    void handleOpenPath(req, res);
     return;
   }
   if (url === "/__acde/actions/create-http-monitor" && req.method === "POST") {
