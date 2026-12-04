@@ -111,7 +111,8 @@ export const DESKTOP_BAR_JS = `(function () {
       '#acde-oneuptime-modal { width: 100%; max-width: 680px; max-height: 85vh; overflow: auto; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 12px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.5); font: 13px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }',
       '#acde-oneuptime-modal h2 { margin: 0 0 12px; font-size: 17px; color: #f8fafc; display: flex; align-items: center; justify-content: space-between; }',
       '#acde-oneuptime-modal label { display: block; font-size: 12px; color: #94a3b8; margin: 10px 0 4px; }',
-      '#acde-oneuptime-modal input, #acde-oneuptime-modal select, #acde-oneuptime-modal textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid #334155; background: #020617; color: #f8fafc; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }',
+      '#acde-oneuptime-modal input, #acde-oneuptime-modal textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid #334155; background: #020617; color: #f8fafc; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }',
+      '#acde-oneuptime-modal select, #acde-oneuptime-modal select option { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid #334155; background: #ffffff !important; color: #0f172a !important; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }',
       '#acde-oneuptime-modal .ou-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }',
       '#acde-oneuptime-modal button { border: 1px solid #334155; background: #1e293b; color: #f8fafc; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 500; cursor: pointer; }',
       '#acde-oneuptime-modal button.primary { background: #0284c7; border-color: #0369a1; }',
@@ -183,17 +184,35 @@ export const DESKTOP_BAR_JS = `(function () {
       });
     }
 
-    function triggerBlobDownload(filename, content, mimeType) {
-      var blob = new Blob([content], { type: mimeType });
-      var url = URL.createObjectURL(blob);
-      var a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    async function saveExportFile(filename, content, statusEl) {
+      if (statusEl) {
+        statusEl.textContent = statusEl.textContent.replace(/ \\| (Saved|Save failed|Copied).*$/, '') + ' | Saving ' + filename + '...';
+      }
+      try {
+        var r = await fetch('/__acde/save-export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: filename, content: content })
+        });
+        var d = await r.json();
+        if (!r.ok || d.error) {
+          throw new Error(d.error || ('HTTP ' + r.status));
+        }
+        if (navigator.clipboard && content) {
+          navigator.clipboard.writeText(content).catch(function () {});
+        }
+        if (statusEl) {
+          statusEl.textContent =
+            statusEl.textContent.replace(/ \\| (Saving|Saved|Save failed|Copied).*$/, '') +
+            ' | Saved to ' + d.savedPath + ' (' + Math.max(1, Math.round(d.sizeBytes / 1024)) + ' KB)';
+        }
+      } catch (e) {
+        if (statusEl) {
+          statusEl.textContent =
+            statusEl.textContent.replace(/ \\| (Saving|Saved|Save failed|Copied).*$/, '') +
+            ' | Save failed: ' + e.message;
+        }
+      }
     }
 
     async function refreshTestEndpointBadge() {
@@ -216,6 +235,11 @@ export const DESKTOP_BAR_JS = `(function () {
       } else {
         navigateInternal('/dashboard');
       }
+    };
+
+    document.getElementById('ou-link-dashboard').onclick = function (ev) {
+      ev.preventDefault();
+      navigateInternal('/dashboard');
     };
 
     document.getElementById('ou-btn-refresh').onclick = function () {
@@ -485,15 +509,11 @@ export const DESKTOP_BAR_JS = `(function () {
       document.getElementById('ou-sh-refresh').onclick = loadHealth;
       document.getElementById('ou-sh-download').onclick = function () {
         if (!latestData) return;
-        triggerBlobDownload(
+        saveExportFile(
           'oneuptime-stack-diagnostics.json',
           JSON.stringify(latestData, null, 2),
-          'application/json'
+          document.getElementById('ou-sh-summary')
         );
-        var summaryEl = document.getElementById('ou-sh-summary');
-        if (summaryEl) {
-          summaryEl.textContent = summaryEl.textContent.replace(/ \\| Downloaded.*$/, '') + ' | Downloaded oneuptime-stack-diagnostics.json';
-        }
       };
     };
 
@@ -536,15 +556,15 @@ export const DESKTOP_BAR_JS = `(function () {
       document.getElementById('ou-er-generate').onclick = generate;
       document.getElementById('ou-er-dl-md').onclick = function () {
         if (!reportData || !reportData.markdown) return;
-        triggerBlobDownload('oneuptime-report.md', reportData.markdown, 'text/markdown');
-        var st = document.getElementById('ou-er-status');
-        if (st) st.textContent = st.textContent.replace(/ \\| Downloaded.*$/, '') + ' | Downloaded oneuptime-report.md';
+        saveExportFile('oneuptime-report.md', reportData.markdown, document.getElementById('ou-er-status'));
       };
       document.getElementById('ou-er-dl-json').onclick = function () {
         if (!reportData) return;
-        triggerBlobDownload('oneuptime-report.json', JSON.stringify(reportData, null, 2), 'application/json');
-        var st = document.getElementById('ou-er-status');
-        if (st) st.textContent = st.textContent.replace(/ \\| Downloaded.*$/, '') + ' | Downloaded oneuptime-report.json';
+        saveExportFile(
+          'oneuptime-report.json',
+          JSON.stringify(reportData, null, 2),
+          document.getElementById('ou-er-status')
+        );
       };
     };
 

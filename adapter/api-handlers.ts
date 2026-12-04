@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -129,6 +130,36 @@ async function resolveProjectIdForCookie(
     throw new Error(`Failed to create default project (${created.status}): ${created.text}`);
   }
   return createdId;
+}
+
+export async function handleSaveExport(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  dataRoot: string,
+): Promise<void> {
+  try {
+    const body = parseJsonBody<{ filename?: string; content?: string }>(
+      await readRequestBody(req, 5 * 1024 * 1024),
+    );
+    if (!body || typeof body.content !== "string") {
+      sendJson(res, 400, { error: "Missing export content" });
+      return;
+    }
+    const rawName = (body.filename || "oneuptime-export.txt").trim();
+    const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_") || "oneuptime-export.txt";
+    const exportsDir = path.join(dataRoot, "exports");
+    fs.mkdirSync(exportsDir, { recursive: true });
+    const fullPath = path.join(exportsDir, safeName);
+    fs.writeFileSync(fullPath, body.content, "utf8");
+    sendJson(res, 200, {
+      ok: true,
+      filename: safeName,
+      savedPath: fullPath,
+      sizeBytes: Buffer.byteLength(body.content, "utf8"),
+    });
+  } catch (err) {
+    sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+  }
 }
 
 export function handleDiagnostics(

@@ -116,7 +116,7 @@ export function renderLoadingHtml(): string {
   </main>
   <script>
     (function () {
-      const executedModuleUrls = new Set();
+      const mountedApps = new Map();
       const loadedSingletonScripts = new Set();
       let navInFlight = false;
 
@@ -127,7 +127,7 @@ export function renderLoadingHtml(): string {
         return null;
       }
 
-      function loadScriptSequential(spec) {
+      function loadScriptSequential(spec, container) {
         return new Promise((resolve) => {
           const singletonKey = isSingletonScript(spec.src);
           if (singletonKey) {
@@ -143,22 +143,13 @@ export function renderLoadingHtml(): string {
           if (spec.noModule) s.noModule = true;
           if (spec.crossOrigin) s.crossOrigin = spec.crossOrigin;
           s.setAttribute('data-ou-managed', '1');
+          const hostEl = container || document.body;
           if (spec.src) {
-            let src = spec.src;
-            if (spec.type === 'module') {
-              // Never append cache-busting query params to ES modules: each unique module URL
-              // stays pinned forever in the JS engine module map (~180 MB per Dashboard reload).
-              if (executedModuleUrls.has(src)) {
-                resolve();
-                return;
-              }
-              executedModuleUrls.add(src);
-            }
-            s.src = src;
+            s.src = spec.src;
             s.async = false;
             s.onload = () => resolve();
             s.onerror = () => resolve();
-            document.body.appendChild(s);
+            hostEl.appendChild(s);
           } else {
             const raw = (spec.text || '').trim();
             if (!raw) {
@@ -167,10 +158,48 @@ export function renderLoadingHtml(): string {
             }
             // Wrap classic inline scripts in an IIFE so top-level let/const never collide across navigations.
             s.textContent = spec.type === 'module' ? raw : '(function(){\\n' + raw + '\\n})();';
-            document.body.appendChild(s);
+            hostEl.appendChild(s);
             resolve();
           }
         });
+      }
+
+      function hideOtherAppContainers(activeArea) {
+        mountedApps.forEach((info, area) => {
+          if (area !== activeArea) {
+            info.container.style.display = 'none';
+            const rootEl = info.container.querySelector('#root');
+            if (rootEl) rootEl.id = 'root-' + area;
+          }
+        });
+      }
+
+      function showMountedApp(area, targetPath, opts) {
+        const info = mountedApps.get(area);
+        if (!info) return false;
+        hideOtherAppContainers(area);
+        const savedRoot = info.container.querySelector('#root-' + area);
+        if (savedRoot) savedRoot.id = 'root';
+        info.container.style.display = 'block';
+        if (info.title) document.title = info.title;
+        if (info.bodyClass !== undefined) document.body.className = info.bodyClass;
+        currentAppArea = area;
+        if (!(opts && opts.fromPopstate)) {
+          try {
+            if (opts && opts.replace) {
+              window.history.replaceState(null, '', targetPath);
+            } else {
+              window.history.pushState(null, '', targetPath);
+            }
+          } catch (_) {}
+        }
+        try {
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        } catch (_) {}
+        if (typeof window.__ONEUPTIME_ENSURE_BAR__ === 'function') {
+          window.__ONEUPTIME_ENSURE_BAR__();
+        }
+        return true;
       }
 
       async function softNavigate(targetUrl, opts) {
@@ -184,21 +213,14 @@ export function renderLoadingHtml(): string {
           }
           const reqPath = parsedTarget.pathname + parsedTarget.search + parsedTarget.hash;
           const targetArea = appAreaOf(parsedTarget.pathname);
-          // Same-app navigation (e.g. clicking Dashboard or Refresh while already inside /dashboard):
-          // NEVER re-fetch HTML or re-execute the 180 MB React ES module bundle.
-          if (currentAppArea && targetArea === currentAppArea && !(opts && opts.forceHtml)) {
-            if (!(opts && opts.fromPopstate)) {
-              try {
-                if (opts && opts.replace) {
-                  window.history.replaceState(null, '', reqPath);
-                } else {
-                  window.history.pushState(null, '', reqPath);
-                }
-                window.dispatchEvent(new PopStateEvent('popstate'));
-              } catch (_) {}
-            }
+
+          // If this app area is ALREADY mounted in its persistent container, switch back instantly
+          // (0ms, zero white screen, zero duplicate ES module load, zero RAM leak!).
+          if (mountedApps.has(targetArea) && !(opts && opts.forceHtml)) {
+            showMountedApp(targetArea, reqPath, opts);
             return;
           }
+
           const res = await fetch(reqPath, {
             credentials: 'same-origin',
             cache: 'no-store',
@@ -210,7 +232,15 @@ export function renderLoadingHtml(): string {
           const html = await res.text();
           const finalUrl = res.url ? new URL(res.url, window.location.origin) : parsedTarget;
           const finalPath = finalUrl.pathname + finalUrl.search + (parsedTarget.hash || '');
-          currentAppArea = appAreaOf(finalUrl.pathname);
+          const finalArea = appAreaOf(finalUrl.pathname);
+
+          // If server redirected to an already-mounted app area (e.g. /accounts -> /dashboard), switch to it!
+          if (mountedApps.has(finalArea) && !(opts && opts.forceHtml)) {
+            showMountedApp(finalArea, finalPath, opts);
+            return;
+          }
+
+          currentAppArea = finalArea;
           if (!(opts && opts.fromPopstate)) {
             try {
               if (opts && opts.replace) {
@@ -224,10 +254,14 @@ export function renderLoadingHtml(): string {
           const doc = new DOMParser().parseFromString(html, 'text/html');
           if (doc.title) document.title = doc.title;
 
-          // Remove ONLY shell style and our previously managed head/body script nodes; NEVER delete Tailwind's live <style> sheet!
+          // Remove initial loading shell card & style once the first real app mounts
           const shellStyle = document.getElementById('ou-shell-style');
           if (shellStyle) shellStyle.remove();
-          document.querySelectorAll('[data-ou-managed="1"]').forEach((el) => el.remove());
+          const loadingCard = document.querySelector('main.card');
+          if (loadingCard) loadingCard.remove();
+
+          // Hide any previously mounted app containers (keeping their React roots alive in DOM)
+          hideOtherAppContainers(finalArea);
 
           const scriptSpecs = [];
           const collectNode = (el) => {
@@ -247,20 +281,25 @@ export function renderLoadingHtml(): string {
               const rel = (el.getAttribute('rel') || '').toLowerCase();
               if (rel === 'apple-touch-startup-image' || rel === 'preload') return;
               const clone = document.importNode(el, true);
-              clone.setAttribute('data-ou-managed', '1');
+              clone.setAttribute('data-ou-area', finalArea);
               document.head.appendChild(clone);
               return;
             }
             if (el.tagName === 'STYLE' || el.tagName === 'META') {
               const clone = document.importNode(el, true);
-              clone.setAttribute('data-ou-managed', '1');
+              clone.setAttribute('data-ou-area', finalArea);
               document.head.appendChild(clone);
             }
           };
           Array.from(doc.head ? doc.head.children : []).forEach(collectNode);
 
-          // Copy body attributes & HTML without scripts, then execute scripts in order
+          // Mount this app area inside its own dedicated persistent container
+          const container = document.createElement('div');
+          container.id = 'ou-app-' + finalArea;
+          container.style.minHeight = '100vh';
+
           const bodyClone = doc.body ? document.importNode(doc.body, true) : null;
+          let bodyClass = '';
           if (bodyClone) {
             Array.from(bodyClone.querySelectorAll('script')).forEach((el) => {
               const srcAttr = el.getAttribute('src') || '';
@@ -275,17 +314,17 @@ export function renderLoadingHtml(): string {
               }
               el.remove();
             });
-            document.body.className = bodyClone.className || '';
+            bodyClass = bodyClone.className || '';
+            document.body.className = bodyClass;
             document.body.removeAttribute('style');
-            document.body.innerHTML = bodyClone.innerHTML;
+            container.innerHTML = bodyClone.innerHTML;
           }
-
-          // Allow desktop-bar to re-inject after body replacement
-          window.__ONEUPTIME_ACDE_BAR_LOADED__ = false;
+          document.body.appendChild(container);
+          mountedApps.set(finalArea, { container, title: doc.title || '', bodyClass });
 
           await new Promise((r) => setTimeout(r, 0));
           for (const spec of scriptSpecs) {
-            await loadScriptSequential(spec);
+            await loadScriptSequential(spec, container);
           }
           if (typeof window.__ONEUPTIME_ENSURE_BAR__ === 'function') {
             window.__ONEUPTIME_ENSURE_BAR__();

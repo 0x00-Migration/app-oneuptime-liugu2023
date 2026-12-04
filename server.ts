@@ -10,6 +10,7 @@ import {
   handleDiagnostics,
   handleExportReport,
   handleQuickProbe,
+  handleSaveExport,
   handleTestEndpointProxy,
 } from "./adapter/api-handlers";
 import { DESKTOP_BAR_JS } from "./adapter/desktop-bar";
@@ -324,6 +325,10 @@ const server = http.createServer((req, res) => {
     req.method === "GET"
   ) {
     void handleExportReport(req, res, state, PUBLIC_HOST);
+    return;
+  }
+  if (url === "/__acde/save-export" && req.method === "POST") {
+    void handleSaveExport(req, res, DATA_ROOT);
     return;
   }
   if (url === "/__acde/actions/create-http-monitor" && req.method === "POST") {
