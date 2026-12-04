@@ -475,7 +475,19 @@ function buildClickHouseConfigXml(opts: {
   <listen_host>127.0.0.1</listen_host>
   <max_connections>128</max_connections>
   <keep_alive_timeout>10</keep_alive_timeout>
-  <max_concurrent_queries>200</max_concurrent_queries>
+  <max_concurrent_queries>64</max_concurrent_queries>
+  <max_thread_pool_size>128</max_thread_pool_size>
+  <max_thread_pool_free_size>16</max_thread_pool_free_size>
+  <thread_pool_queue_size>128</thread_pool_queue_size>
+  <background_schedule_pool_size>8</background_schedule_pool_size>
+  <background_distributed_schedule_pool_size>4</background_distributed_schedule_pool_size>
+  <background_message_broker_schedule_pool_size>4</background_message_broker_schedule_pool_size>
+  <background_buffer_flush_schedule_pool_size>4</background_buffer_flush_schedule_pool_size>
+  <background_fetches_pool_size>4</background_fetches_pool_size>
+  <background_move_pool_size>4</background_move_pool_size>
+  <background_common_pool_size>4</background_common_pool_size>
+  <tables_loader_foreground_pool_size>4</tables_loader_foreground_pool_size>
+  <tables_loader_background_pool_size>4</tables_loader_background_pool_size>
   <max_server_memory_usage_to_ram_ratio>${opts.memRatio}</max_server_memory_usage_to_ram_ratio>
   <mark_cache_size>33554432</mark_cache_size>
   <uncompressed_cache_size>0</uncompressed_cache_size>
