@@ -155,7 +155,7 @@ async function bootStack(): Promise<void> {
       const t0 = Date.now();
       await waitForHttpOk(
         `http://127.0.0.1:${ports.app}/accounts/env.js`,
-        30_000,
+        120_000,
         supervisor.isShuttingDown,
       );
       const dt = Date.now() - t0;

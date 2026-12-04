@@ -168,7 +168,7 @@ http.createServer((req, res) => {
 `;
   const child = spawn(nodeBin, ["-e", script], { stdio: ["ignore", "pipe", "pipe"] });
   sup.children.set("testEndpoint", child);
-  await waitForHttpOk(`http://127.0.0.1:${port}/__control`, 10_000, sup.isShuttingDown);
+  await waitForHttpOk(`http://127.0.0.1:${port}/__control`, 60_000, sup.isShuttingDown);
   state.testEndpointPort = port;
   pushLog(state, "test-endpoint", `Ready at http://127.0.0.1:${port}/health`);
 }
@@ -267,7 +267,7 @@ export async function startPostgres(
   });
 
   const pgSockFile = path.join(pgSockDir, `.s.PGSQL.${port}`);
-  await waitForUnixSocket(pgSockFile, 30_000, sup.isShuttingDown);
+  await waitForUnixSocket(pgSockFile, 120_000, sup.isShuttingDown);
   if (exitedEarly !== null) {
     throw new Error(`PostgreSQL exited prematurely with code ${exitedEarly}`);
   }
@@ -280,7 +280,7 @@ export async function startPostgres(
 const { Client } = require(${pgModule});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function connectWithRetry(database) {
-  const deadline = Date.now() + 30000;
+  const deadline = Date.now() + 90000;
   let lastErr;
   while (Date.now() < deadline) {
     const c = new Client({
@@ -370,11 +370,11 @@ export async function startRedis(
     if (!sup.isShuttingDown()) state.services.redis = "error";
   });
 
-  await waitForUnixSocket(redisSock, 15_000, sup.isShuttingDown);
+  await waitForUnixSocket(redisSock, 60_000, sup.isShuttingDown);
   if (exitedEarly !== null) {
     throw new Error(`Redis exited prematurely with code ${exitedEarly}`);
   }
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + 60_000;
   let ponged = false;
   while (Date.now() < deadline) {
     if (sup.isShuttingDown()) {
@@ -632,7 +632,7 @@ export async function startClickHouse(
 
   await waitForHttpOk(
     `http://127.0.0.1:${ports.chHttp}/ping`,
-    90_000,
+    180_000,
     sup.isShuttingDown,
     () => {
       if (exitedEarly !== null) {
@@ -783,7 +783,7 @@ export async function startOneUptimeApp(
   // Warm-check that OneUptime App is actively serving frontend assets (not stalled by initial worker boot burst)
   await waitForHttpOk(
     `http://127.0.0.1:${ports.app}/accounts/env.js`,
-    30_000,
+    120_000,
     sup.isShuttingDown,
     () => {
       if (exitedEarly !== null) {
@@ -865,7 +865,7 @@ export async function startOneUptimeProbe(
 
   await waitForHttpOk(
     `http://127.0.0.1:${ports.probe}/status/ready`,
-    60_000,
+    300_000,
     sup.isShuttingDown,
     () => {
       if (exitedEarly !== null) {
