@@ -249,7 +249,7 @@ export async function startPostgres(
       "-c", "listen_addresses=",
       "-c", "shared_buffers=24MB",
       "-c", "work_mem=2MB",
-      "-c", "max_connections=30",
+      "-c", "max_connections=40",
       "-c", "max_worker_processes=4",
       "-c", "max_parallel_workers=2",
       "-c", "logging_collector=off",
@@ -508,9 +508,9 @@ function buildClickHouseConfigXml(opts: {
     <max_part_loading_threads>1</max_part_loading_threads>
     <max_part_removal_threads>1</max_part_removal_threads>
   </merge_tree>
-  <max_server_memory_usage>268435456</max_server_memory_usage>
+  <max_server_memory_usage>188743680</max_server_memory_usage>
   <max_server_memory_usage_to_ram_ratio>${opts.memRatio}</max_server_memory_usage_to_ram_ratio>
-  <mark_cache_size>8388608</mark_cache_size>
+  <mark_cache_size>4194304</mark_cache_size>
   <uncompressed_cache_size>0</uncompressed_cache_size>
   <path>${opts.chData}/</path>
   <tmp_path>${opts.chTmp}/</tmp_path>
@@ -619,7 +619,10 @@ export async function startClickHouse(
   const child = spawn(
     clickhouseBin,
     ["server", `--config-file=${configXmlPath}`],
-    { stdio: ["ignore", "pipe", "pipe"] },
+    {
+      env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: "0" },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
   );
   sup.children.set("clickhouse", child);
   attachLogs(state, "clickhouse", child, path.join(logsDir, "clickhouse.log"));
@@ -717,8 +720,8 @@ export async function startOneUptimeApp(
     DATABASE_USERNAME: "postgres",
     DATABASE_PASSWORD: secrets.pgPassword,
     DATABASE_NAME: "oneuptimedb",
-    DATABASE_MAX_OPEN_CONNECTIONS: "12",
-    DATABASE_MAX_QUEUE_JOB_CONNECTIONS: "4",
+    DATABASE_MAX_OPEN_CONNECTIONS: "24",
+    DATABASE_MAX_QUEUE_JOB_CONNECTIONS: "8",
     VALKEY_HOST: "127.0.0.1",
     VALKEY_PORT: String(ports.redis),
     VALKEY_PASSWORD: secrets.redisPassword,
@@ -781,9 +784,7 @@ export async function startOneUptimeApp(
         nodeBin,
         [
           "--no-node-snapshot",
-          "--optimize-for-size",
-          "--max-old-space-size=448",
-          "--max-semi-space-size=4",
+          "--max-old-space-size=768",
           "--v8-pool-size=2",
           "Migrate.js",
         ],
@@ -832,9 +833,7 @@ export async function startOneUptimeApp(
     nodeBin,
     [
       "--no-node-snapshot",
-      "--optimize-for-size",
-      "--max-old-space-size=416",
-      "--max-semi-space-size=4",
+      "--max-old-space-size=768",
       "--v8-pool-size=2",
       "Index.js",
     ],

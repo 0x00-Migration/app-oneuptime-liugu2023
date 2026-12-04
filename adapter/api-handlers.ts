@@ -2,6 +2,12 @@ import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import { getDirSizeBytes, readRequestBody, runCommand, sendJson } from "./process-utils";
+import {
+  getTestEndpointSnapshot,
+  hitBuiltInTestEndpoint,
+  isBuiltInTestEndpointUrl,
+  updateTestEndpoint,
+} from "./test-endpoint";
 import type {
   JsonApiResponse,
   ReportIncidentItem,
@@ -144,7 +150,7 @@ export function handleDiagnostics(
       redis: state.ipc.redisSocketPath ? `unix://${state.ipc.redisSocketPath}` : null,
       clickhouse: state.ports ? `http://127.0.0.1:${state.ports.chHttp}` : null,
       app: state.ports ? `http://127.0.0.1:${state.ports.app}` : null,
-      probe: state.ports ? `http://127.0.0.1:${state.ports.probe}` : null,
+      probe: state.services.probe === "ready" ? "in-process://local-probe" : null,
       testEndpoint: state.testEndpointPort
         ? `http://127.0.0.1:${state.testEndpointPort}/health`
         : null,
@@ -153,43 +159,43 @@ export function handleDiagnostics(
   });
 }
 
-export function handleTestEndpointProxy(
+export async function handleTestEndpointProxy(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   state: StackState,
-): void {
+): Promise<void> {
   if (!state.testEndpointPort) {
     sendJson(res, 503, { error: "Test endpoint is starting" });
     return;
   }
-  const proxy = http.request(
-    {
-      hostname: "127.0.0.1",
-      port: state.testEndpointPort,
-      path: "/__control",
-      method: req.method,
-      headers: { "Content-Type": "application/json", Connection: "close" },
-      agent: false,
-    },
-    (upRes) => {
-      res.writeHead(upRes.statusCode || 200, {
-        "Content-Type": "application/json",
-        "Cache-Control": "no-store",
-      });
-      upRes.pipe(res);
-    },
-  );
-  proxy.on("error", (err) => sendJson(res, 502, { error: err.message }));
-  if (
-    req.method === "GET" ||
-    req.method === "HEAD" ||
-    req.readableEnded ||
-    (req.headers["content-length"] === "0" && !req.headers["transfer-encoding"])
-  ) {
-    proxy.end();
-  } else {
-    req.pipe(proxy);
+  if (req.method === "GET") {
+    const snap = getTestEndpointSnapshot();
+    if (!snap) {
+      sendJson(res, 503, { error: "Test endpoint is starting" });
+      return;
+    }
+    sendJson(res, 200, snap);
+    return;
   }
+  if (req.method === "POST") {
+    try {
+      const patch = parseJsonBody<{
+        statusCode?: number;
+        delayMs?: number;
+        resetHits?: boolean;
+      }>(await readRequestBody(req));
+      if (!patch) {
+        sendJson(res, 400, { error: "Invalid JSON body" });
+        return;
+      }
+      const updated = updateTestEndpoint(patch);
+      sendJson(res, 200, updated);
+    } catch (err) {
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
+  sendJson(res, 405, { error: "Method not allowed" });
 }
 
 export async function handleQuickProbe(
@@ -211,6 +217,17 @@ export async function handleQuickProbe(
       sendJson(res, 400, {
         error: "URL must start with http:// or https://",
         durationMs: 0,
+      });
+      return;
+    }
+    if (isBuiltInTestEndpointUrl(rawUrl)) {
+      const r = await hitBuiltInTestEndpoint(method);
+      sendJson(res, 200, {
+        statusCode: r.statusCode,
+        statusText: r.statusText,
+        headers: r.headers,
+        bodyPreview: r.body,
+        durationMs: r.durationMs,
       });
       return;
     }

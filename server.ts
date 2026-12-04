@@ -13,6 +13,7 @@ import {
   handleTestEndpointProxy,
 } from "./adapter/api-handlers";
 import { DESKTOP_BAR_JS } from "./adapter/desktop-bar";
+import { startInProcessProbe } from "./adapter/local-probe";
 import {
   allocateFreePorts,
   loadOrCreateSecrets,
@@ -28,12 +29,11 @@ import {
   ensureRuntimeExtracted,
   startClickHouse,
   startOneUptimeApp,
-  startOneUptimeProbe,
   startPostgres,
   startRedis,
-  startTestEndpoint,
   stopAllChildren,
 } from "./adapter/services";
+import { initTestEndpoint } from "./adapter/test-endpoint";
 import type { ServiceName, StackState } from "./adapter/types";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -74,6 +74,7 @@ const state: StackState = {
 };
 
 const children = new Map<ServiceName, ChildProcess>();
+let stopLocalProbe: (() => void) | null = null;
 let shuttingDown = false;
 const supervisor = {
   children,
@@ -102,7 +103,11 @@ async function bootStack(): Promise<void> {
     state.ports = ports;
     pushLog(state, "boot", `IPC socket dir: ${ipcSockDir} | internal ports: ${JSON.stringify(ports)}`);
 
-    state.phase = "starting PostgreSQL, Redis, ClickHouse, and Test Endpoint";
+    state.phase = "starting PostgreSQL, Redis, and ClickHouse";
+    const testUrl = initTestEndpoint(ports.testEndpoint);
+    state.testEndpointPort = ports.testEndpoint;
+    pushLog(state, "test-endpoint", `In-process Test Endpoint ready at ${testUrl}`);
+
     await Promise.all([
       startPostgres(
         runtime.pgDir,
@@ -118,7 +123,6 @@ async function bootStack(): Promise<void> {
       ),
       startRedis(runtime.redisDir, DATA_ROOT, ipcSockDir, secrets, logsDir, state, supervisor),
       startClickHouse(runtime.clickhouseBin, DATA_ROOT, ports, secrets, logsDir, state, supervisor),
-      startTestEndpoint(runtime.nodeBin, ports.testEndpoint, state, supervisor),
     ]);
 
     state.phase = "starting OneUptime App & running migrations";
@@ -135,32 +139,32 @@ async function bootStack(): Promise<void> {
     );
 
     state.phase = "starting HTTP Monitoring Probe";
-    await startOneUptimeProbe(
-      runtime.nodeBin,
-      runtime.oneuptimeDir,
-      ports,
+    const probeHandle = await startInProcessProbe(
+      ports.app,
       secrets,
-      logsDir,
       state,
-      supervisor,
+      supervisor.isShuttingDown,
     );
+    stopLocalProbe = probeHandle.stop;
 
     state.phase = "warming up web interface";
-    // After Probe registers and fires its initial poll, OneUptime App's single Node process
-    // can briefly pause for ~3-5s on warm restarts (JIT + initial worker tick). Wait until
-    // App serves fast consecutive responses (<500ms) so transitioning off the loading page
-    // lands instantaneously with zero blank screen and zero acde:actions registration gap.
+    // Wait until App serves two fast responses after Probe registers, checking App is still alive.
     let consecutiveFast = 0;
-    for (let attempt = 0; attempt < 20 && !supervisor.isShuttingDown(); attempt++) {
-      await new Promise((r) => setTimeout(r, attempt === 0 ? 2000 : 1500));
+    for (let attempt = 0; attempt < 8 && !supervisor.isShuttingDown(); attempt++) {
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 2000 : 1200));
       const t0 = Date.now();
       await waitForHttpOk(
         `http://127.0.0.1:${ports.app}/accounts/env.js`,
-        120_000,
+        30_000,
         supervisor.isShuttingDown,
+        () => {
+          const appChild = children.get("app");
+          if (appChild && appChild.exitCode !== null) {
+            throw new Error(`OneUptime App exited unexpectedly (code=${appChild.exitCode})`);
+          }
+        },
       );
-      const dt = Date.now() - t0;
-      if (dt < 500) {
+      if (Date.now() - t0 < 1000) {
         consecutiveFast++;
         if (consecutiveFast >= 2) break;
       } else {
@@ -183,6 +187,8 @@ async function shutdownAll(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   pushLog(state, "boot", "Shutting down all bundled services...");
+  stopLocalProbe?.();
+  stopLocalProbe = null;
   await stopAllChildren(children);
 }
 
@@ -229,7 +235,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url === "/__acde/test-endpoint") {
-    handleTestEndpointProxy(req, res, state);
+    void handleTestEndpointProxy(req, res, state);
     return;
   }
   if (url === "/__acde/quick-probe" && req.method === "POST") {
