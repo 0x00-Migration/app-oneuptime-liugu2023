@@ -75,13 +75,8 @@ async function callBackendJson(path, options, call) {
 }
 
 function navigateApp(targetPath) {
-  if (typeof window.__ONEUPTIME_NAVIGATE_FRAME__ === "function") {
-    window.__ONEUPTIME_NAVIGATE_FRAME__(targetPath);
-    return;
-  }
-  const frame = document.getElementById("ou-frame");
-  if (frame && frame.tagName === "IFRAME") {
-    frame.src = targetPath;
+  if (typeof window.__ONEUPTIME_SOFT_NAVIGATE__ === "function") {
+    void window.__ONEUPTIME_SOFT_NAVIGATE__(targetPath);
     return;
   }
   window.location.href = targetPath;

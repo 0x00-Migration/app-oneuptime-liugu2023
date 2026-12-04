@@ -3,41 +3,67 @@
 // so both human users and Dopame OS AI agents can operate every control by role and name without coordinates.
 
 export const DESKTOP_BAR_JS = `(function () {
-  if (window.__ONEUPTIME_ACDE_BAR_LOADED__) return;
-  window.__ONEUPTIME_ACDE_BAR_LOADED__ = true;
-
-  // Keep same-origin status-page / dashboard links inside the app window (no address bar or tabs in ACDE windows).
-  document.addEventListener('click', function (ev) {
-    var target = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
-    if (!target) return;
-    var href = target.getAttribute('href');
-    if (!href) return;
-    try {
-      var parsed = new URL(href, window.location.origin);
-      if (parsed.origin === window.location.origin && target.getAttribute('target') === '_blank') {
-        ev.preventDefault();
-        window.location.href = parsed.pathname + parsed.search + parsed.hash;
-      }
-    } catch (_) {}
-  }, true);
-
-  // Also intercept OneUptime's Navigation.navigate(..., { openInNewTab: true }) -> window.open(url, '_blank')
-  // for same-origin links (such as "View Status Page" in Dashboard) so they open cleanly inside the app window.
-  if (typeof window.open === 'function') {
-    var origOpen = window.open.bind(window);
-    window.open = function (url, target, features) {
-      if (typeof url === 'string' && url.trim()) {
-        try {
-          var parsed = new URL(url, window.location.origin);
-          if (parsed.origin === window.location.origin) {
-            window.location.href = parsed.pathname + parsed.search + parsed.hash;
-            return window;
-          }
-        } catch (_) {}
-      }
-      return origOpen(url, target, features);
-    };
+  function navigateInternal(path) {
+    if (typeof window.__ONEUPTIME_SOFT_NAVIGATE__ === 'function') {
+      window.__ONEUPTIME_SOFT_NAVIGATE__(path);
+    } else {
+      window.location.href = path;
+    }
   }
+
+  function isCrossAppPath(pathname) {
+    var cur = window.location.pathname || '/';
+    var appOf = function (p) {
+      if (p.indexOf('/accounts') === 0) return 'accounts';
+      if (p.indexOf('/dashboard') === 0) return 'dashboard';
+      if (p.indexOf('/status-page') === 0) return 'status-page';
+      return 'other';
+    };
+    return appOf(pathname) !== appOf(cur);
+  }
+
+  if (!window.__ONEUPTIME_NAV_HOOKS_INSTALLED__) {
+    window.__ONEUPTIME_NAV_HOOKS_INSTALLED__ = true;
+
+    // Keep same-origin status-page / dashboard / accounts links inside the app window without triggering acdes SIGTERM.
+    document.addEventListener('click', function (ev) {
+      var target = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+      if (!target) return;
+      var href = target.getAttribute('href');
+      if (!href || href.indexOf('#') === 0 || href.indexOf('javascript:') === 0) return;
+      try {
+        var parsed = new URL(href, window.location.origin);
+        if (
+          parsed.origin === window.location.origin &&
+          (target.getAttribute('target') === '_blank' || isCrossAppPath(parsed.pathname))
+        ) {
+          ev.preventDefault();
+          navigateInternal(parsed.pathname + parsed.search + parsed.hash);
+        }
+      } catch (_) {}
+    }, true);
+
+    // Also intercept OneUptime's Navigation.navigate(..., { openInNewTab: true }) -> window.open(url, '_blank')
+    // for same-origin links (such as "View Status Page" in Dashboard) so they open cleanly inside the app window.
+    if (typeof window.open === 'function') {
+      var origOpen = window.open.bind(window);
+      window.open = function (url, target, features) {
+        if (typeof url === 'string' && url.trim()) {
+          try {
+            var parsed = new URL(url, window.location.origin);
+            if (parsed.origin === window.location.origin) {
+              navigateInternal(parsed.pathname + parsed.search + parsed.hash);
+              return window;
+            }
+          } catch (_) {}
+        }
+        return origOpen(url, target, features);
+      };
+    }
+  }
+
+  if (window.__ONEUPTIME_ACDE_BAR_LOADED__ && document.getElementById('acde-oneuptime-bar')) return;
+  window.__ONEUPTIME_ACDE_BAR_LOADED__ = true;
 
   // Enhance unlabeled icon buttons and form inputs so accessibility tree always exposes readable names.
   function ensureAccessibleLabels(root) {
@@ -178,7 +204,7 @@ export const DESKTOP_BAR_JS = `(function () {
       if (window.history.length > 1) {
         window.history.back();
       } else {
-        window.location.href = '/dashboard';
+        navigateInternal('/dashboard');
       }
     };
 
@@ -207,7 +233,7 @@ export const DESKTOP_BAR_JS = `(function () {
         try {
           var u = raw.startsWith('/') ? new URL(raw, window.location.origin) : new URL(raw);
           if (u.origin === window.location.origin || u.hostname === 'acde.local' || u.hostname === 'localhost') {
-            window.location.href = u.pathname + u.search + u.hash;
+            navigateInternal(u.pathname + u.search + u.hash);
           } else {
             msg.textContent = 'Only OneUptime internal links (http://acde.local or /...) can be opened here.';
           }
@@ -217,8 +243,8 @@ export const DESKTOP_BAR_JS = `(function () {
       }
       document.getElementById('ou-go-url-btn').onclick = navigateToInput;
       input.onkeydown = function (ev) { if (ev.key === 'Enter') navigateToInput(); };
-      document.getElementById('ou-go-accounts-btn').onclick = function () { window.location.href = '/accounts'; };
-      document.getElementById('ou-go-dashboard-btn').onclick = function () { window.location.href = '/dashboard'; };
+      document.getElementById('ou-go-accounts-btn').onclick = function () { navigateInternal('/accounts'); };
+      document.getElementById('ou-go-dashboard-btn').onclick = function () { navigateInternal('/dashboard'); };
       input.focus();
     };
 
@@ -430,6 +456,8 @@ export const DESKTOP_BAR_JS = `(function () {
     });
     obs.observe(document.body, { childList: true, subtree: true });
   }
+
+  window.__ONEUPTIME_ENSURE_BAR__ = injectBar;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', injectBar);

@@ -98,15 +98,6 @@ export function renderLoadingHtml(): string {
       font-size: 11px; line-height: 1.45; min-height: 84px; max-height: 168px; overflow: hidden;
       white-space: pre-wrap; word-break: break-word;
     }
-    body.app-mounted {
-      display: block; padding: 0; overflow: hidden; background: #0f172a;
-    }
-    body.app-mounted .card { display: none; }
-    #ou-frame {
-      display: none; position: fixed; inset: 0; width: 100vw; height: 100vh;
-      border: 0; background: #ffffff;
-    }
-    body.app-mounted #ou-frame { display: block; }
   </style>
 </head>
 <body>
@@ -123,59 +114,184 @@ export function renderLoadingHtml(): string {
     <div class="errbox" id="errbox" role="alert"></div>
     <div class="logs" id="logs">Waiting for services...</div>
   </main>
-  <iframe id="ou-frame" title="OneUptime Application"></iframe>
   <script>
-    let appMounted = false;
-    function mountAppFrame(targetUrl) {
-      const frame = document.getElementById('ou-frame');
-      if (!frame) return;
-      if (!appMounted) {
-        appMounted = true;
-        document.body.classList.add('app-mounted');
-        frame.src = targetUrl || '/accounts/';
-      } else if (targetUrl) {
-        frame.src = targetUrl;
-      }
-    }
-    window.__ONEUPTIME_NAVIGATE_FRAME__ = mountAppFrame;
+    (function () {
+      const executedModuleUrls = new Set();
+      let navInFlight = false;
 
-    async function poll() {
-      try {
-        const res = await fetch('/__acde/status', { cache: 'no-store' });
-        const data = await res.json();
-        document.getElementById('phase').textContent = data.phase || 'Starting...';
-        for (const [k, v] of Object.entries(data.services || {})) {
-          const el = document.getElementById('s-' + k);
-          if (el) {
-            el.textContent = v;
-            el.className = 'badge ' + v;
+      function loadScriptSequential(spec) {
+        return new Promise((resolve) => {
+          const s = document.createElement('script');
+          if (spec.type) s.type = spec.type;
+          if (spec.noModule) s.noModule = true;
+          if (spec.crossOrigin) s.crossOrigin = spec.crossOrigin;
+          s.setAttribute('data-ou-managed', '1');
+          if (spec.src) {
+            let src = spec.src;
+            if (spec.type === 'module') {
+              if (executedModuleUrls.has(src)) {
+                const sep = src.includes('?') ? '&' : '?';
+                src = src + sep + '_ou_reload=' + Date.now();
+              } else {
+                executedModuleUrls.add(src);
+              }
+            }
+            s.src = src;
+            s.async = false;
+            s.onload = () => resolve();
+            s.onerror = () => resolve();
+            document.body.appendChild(s);
+          } else {
+            s.textContent = spec.text || '';
+            document.body.appendChild(s);
+            resolve();
           }
-        }
-        if (data.error) {
+        });
+      }
+
+      async function softNavigate(targetUrl, opts) {
+        if (navInFlight) return;
+        navInFlight = true;
+        try {
+          const parsedTarget = new URL(targetUrl || '/accounts/', window.location.origin);
+          if (parsedTarget.origin !== window.location.origin) {
+            window.location.href = parsedTarget.href;
+            return;
+          }
+          const reqPath = parsedTarget.pathname + parsedTarget.search + parsedTarget.hash;
+          const res = await fetch(reqPath, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { Accept: 'text/html,application/xhtml+xml' },
+          });
+          if (!res.ok && res.status !== 404) {
+            throw new Error('Failed to load ' + reqPath + ' (HTTP ' + res.status + ')');
+          }
+          const html = await res.text();
+          const finalUrl = res.url ? new URL(res.url, window.location.origin) : parsedTarget;
+          const finalPath = finalUrl.pathname + finalUrl.search + (parsedTarget.hash || '');
+          try {
+            if (opts && opts.replace) {
+              window.history.replaceState(null, '', finalPath);
+            } else {
+              window.history.pushState(null, '', finalPath);
+            }
+          } catch (_) {}
+
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          if (doc.title) document.title = doc.title;
+
+          // Remove previous shell/app styles and links while preserving acde-actions-bridge.js
+          const oldManaged = document.head.querySelectorAll('style, link[rel="stylesheet"], [data-ou-managed="1"]');
+          oldManaged.forEach((el) => el.remove());
+
+          const scriptSpecs = [];
+          const collectNode = (el) => {
+            if (el.tagName === 'SCRIPT') {
+              const srcAttr = el.getAttribute('src') || '';
+              if (srcAttr.includes('acde-actions-bridge.js')) return;
+              scriptSpecs.push({
+                src: srcAttr,
+                type: el.getAttribute('type') || '',
+                noModule: el.hasAttribute('nomodule'),
+                crossOrigin: el.getAttribute('crossorigin') || '',
+                text: el.textContent || '',
+              });
+              return;
+            }
+            if (el.tagName === 'LINK' || el.tagName === 'STYLE' || el.tagName === 'META') {
+              const clone = document.importNode(el, true);
+              clone.setAttribute('data-ou-managed', '1');
+              document.head.appendChild(clone);
+            }
+          };
+          Array.from(doc.head ? doc.head.children : []).forEach(collectNode);
+
+          // Copy body attributes & HTML without scripts, then execute scripts in order
+          const bodyClone = doc.body ? document.importNode(doc.body, true) : null;
+          if (bodyClone) {
+            Array.from(bodyClone.querySelectorAll('script')).forEach((el) => {
+              const srcAttr = el.getAttribute('src') || '';
+              if (!srcAttr.includes('acde-actions-bridge.js')) {
+                scriptSpecs.push({
+                  src: srcAttr,
+                  type: el.getAttribute('type') || '',
+                  noModule: el.hasAttribute('nomodule'),
+                  crossOrigin: el.getAttribute('crossorigin') || '',
+                  text: el.textContent || '',
+                });
+              }
+              el.remove();
+            });
+            document.body.className = bodyClone.className || '';
+            document.body.removeAttribute('style');
+            document.body.innerHTML = bodyClone.innerHTML;
+          }
+
+          // Allow desktop-bar to re-inject after body replacement
+          window.__ONEUPTIME_ACDE_BAR_LOADED__ = false;
+
+          for (const spec of scriptSpecs) {
+            await loadScriptSequential(spec);
+          }
+          if (typeof window.__ONEUPTIME_ENSURE_BAR__ === 'function') {
+            window.__ONEUPTIME_ENSURE_BAR__();
+          }
+        } catch (err) {
           const box = document.getElementById('errbox');
-          box.style.display = 'block';
-          box.textContent = data.error;
+          if (box) {
+            box.style.display = 'block';
+            box.textContent = String(err && err.message ? err.message : err);
+          }
+        } finally {
+          navInFlight = false;
         }
-        if (Array.isArray(data.logs) && data.logs.length) {
-          const logsEl = document.getElementById('logs');
-          const lines = data.logs
-            .map((l) => String(l || '').trim())
-            .filter(Boolean)
-            .slice(-7)
-            .map((l) => (l.length > 96 ? l.slice(0, 93) + '...' : l));
-          logsEl.textContent = lines.join('\\n');
-        }
-        if (data.ready) {
-          // Mount OneUptime inside a full-viewport same-origin iframe instead of navigating
-          // the top-level document so Dopame OS (acdes 1.2.3) never sends SIGTERM to restart
-          // server.js on page navigation and acde:actions stays permanently registered.
-          mountAppFrame('/accounts/');
-          return;
-        }
-      } catch (e) {}
-      setTimeout(poll, 1000);
-    }
-    poll();
+      }
+
+      window.__ONEUPTIME_SOFT_NAVIGATE__ = softNavigate;
+
+      async function poll() {
+        try {
+          const res = await fetch('/__acde/status', { cache: 'no-store' });
+          const data = await res.json();
+          const phaseEl = document.getElementById('phase');
+          if (phaseEl) phaseEl.textContent = data.phase || 'Starting...';
+          for (const [k, v] of Object.entries(data.services || {})) {
+            const el = document.getElementById('s-' + k);
+            if (el) {
+              el.textContent = v;
+              el.className = 'badge ' + v;
+            }
+          }
+          if (data.error) {
+            const box = document.getElementById('errbox');
+            if (box) {
+              box.style.display = 'block';
+              box.textContent = data.error;
+            }
+          }
+          if (Array.isArray(data.logs) && data.logs.length) {
+            const logsEl = document.getElementById('logs');
+            if (logsEl) {
+              const lines = data.logs
+                .map((l) => String(l || '').trim())
+                .filter(Boolean)
+                .slice(-7)
+                .map((l) => (l.length > 96 ? l.slice(0, 93) + '...' : l));
+              logsEl.textContent = lines.join('\\n');
+            }
+          }
+          if (data.ready) {
+            // Soft-mount /accounts/ directly into the top-level document via fetch + history.replaceState
+            // so Dopame OS (acdes 1.2.3) never sends SIGTERM on top-level navigation and avoids iframe restrictions.
+            await softNavigate('/accounts/', { replace: true });
+            return;
+          }
+        } catch (e) {}
+        setTimeout(poll, 1000);
+      }
+      poll();
+    })();
   </script>
 </body>
 </html>`;

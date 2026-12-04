@@ -1,0 +1,47 @@
+# Prefer in-place soft navigation when hosted in Dopame OS (acdes 1.2.3) so cross-app jumps never trigger backend SIGTERM
+
+diff --git a/packages/Common/UI/Utils/Navigation.ts b/packages/Common/UI/Utils/Navigation.ts
+index 5e21e94..3a1f273 100644
+--- a/packages/Common/UI/Utils/Navigation.ts
++++ b/packages/Common/UI/Utils/Navigation.ts
+@@ -471,6 +471,15 @@ abstract class Navigation {
+         );
+       }
+ 
++      const softNav =
++        (window as unknown as Record<string, unknown>)["__ONEUPTIME_SOFT_NAVIGATE__"] as
++          | ((url: string, opts?: { replace?: boolean }) => void)
++          | undefined;
++      if (typeof softNav === "function") {
++        softNav(finalUrl, { replace: Boolean(options.replace) });
++        return;
++      }
++
+       // A page loaded in full in place of this one, which Back then skips.
+       if (options.replace) {
+         window.location.replace(finalUrl);
+@@ -512,6 +521,24 @@ abstract class Navigation {
+      * browser's own dialog asks about while a page holds unsaved work.
+      */
+     if (to instanceof URL) {
++      try {
++        const parsed: globalThis.URL = new window.URL(
++          finalUrl,
++          window.location.origin,
++        );
++        const softNav =
++          (window as unknown as Record<string, unknown>)["__ONEUPTIME_SOFT_NAVIGATE__"] as
++            | ((url: string, opts?: { replace?: boolean }) => void)
++            | undefined;
++        if (parsed.origin === window.location.origin && typeof softNav === "function") {
++          softNav(parsed.pathname + parsed.search + parsed.hash, {
++            replace: Boolean(options?.replace),
++          });
++          return;
++        }
++      } catch {
++        // fallback
++      }
+       window.location.href = finalUrl;
+     }
+   }
