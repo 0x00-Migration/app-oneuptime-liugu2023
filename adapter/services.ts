@@ -476,9 +476,9 @@ function buildClickHouseConfigXml(opts: {
   <max_connections>128</max_connections>
   <keep_alive_timeout>10</keep_alive_timeout>
   <max_concurrent_queries>64</max_concurrent_queries>
-  <max_thread_pool_size>128</max_thread_pool_size>
-  <max_thread_pool_free_size>16</max_thread_pool_free_size>
-  <thread_pool_queue_size>128</thread_pool_queue_size>
+  <max_thread_pool_size>1024</max_thread_pool_size>
+  <max_thread_pool_free_size>32</max_thread_pool_free_size>
+  <thread_pool_queue_size>1024</thread_pool_queue_size>
   <background_schedule_pool_size>8</background_schedule_pool_size>
   <background_distributed_schedule_pool_size>4</background_distributed_schedule_pool_size>
   <background_message_broker_schedule_pool_size>4</background_message_broker_schedule_pool_size>
