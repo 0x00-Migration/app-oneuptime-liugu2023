@@ -76,6 +76,9 @@ const state: StackState = {
 const children = new Map<ServiceName, ChildProcess>();
 let stopLocalProbe: (() => void) | null = null;
 let shuttingDown = false;
+let appRestartInFlight = false;
+let appRestartCount = 0;
+const MAX_APP_RESTARTS = 5;
 const supervisor = {
   children,
   isShuttingDown: () => shuttingDown,
@@ -125,6 +128,59 @@ async function bootStack(): Promise<void> {
       startClickHouse(runtime.clickhouseBin, DATA_ROOT, ports, secrets, logsDir, state, supervisor),
     ]);
 
+    const handleAppUnexpectedExit = (reason: string): void => {
+      if (shuttingDown || appRestartInFlight) return;
+      appRestartCount += 1;
+      state.ready = false;
+      state.appTargetPort = null;
+      if (appRestartCount > MAX_APP_RESTARTS) {
+        state.phase = "failed";
+        state.error = `OneUptime App exited repeatedly (${reason}); exceeded ${MAX_APP_RESTARTS} auto-restart attempts.`;
+        pushLog(state, "boot", state.error);
+        return;
+      }
+      appRestartInFlight = true;
+      state.phase = `restarting OneUptime App (attempt ${appRestartCount}/${MAX_APP_RESTARTS})`;
+      state.services.app = "starting";
+      pushLog(
+        state,
+        "boot",
+        `OneUptime App exited unexpectedly (${reason}); auto-restarting (${appRestartCount}/${MAX_APP_RESTARTS})...`,
+      );
+      void (async () => {
+        try {
+          await new Promise((r) => setTimeout(r, 2000));
+          if (shuttingDown) return;
+          await startOneUptimeApp(
+            runtime.nodeBin,
+            runtime.oneuptimeDir,
+            DATA_ROOT,
+            ports,
+            secrets,
+            PUBLIC_HOST,
+            logsDir,
+            state,
+            supervisor,
+            handleAppUnexpectedExit,
+          );
+          if (!shuttingDown) {
+            state.phase = "ready";
+            state.ready = true;
+            state.error = null;
+            pushLog(state, "boot", "OneUptime App recovered and is ready!");
+          }
+        } catch (restartErr) {
+          const rMsg =
+            restartErr instanceof Error ? restartErr.stack || restartErr.message : String(restartErr);
+          state.phase = "failed";
+          state.error = `OneUptime App auto-restart failed: ${rMsg}`;
+          pushLog(state, "boot", state.error);
+        } finally {
+          appRestartInFlight = false;
+        }
+      })();
+    };
+
     state.phase = "starting OneUptime App & running migrations";
     await startOneUptimeApp(
       runtime.nodeBin,
@@ -136,6 +192,7 @@ async function bootStack(): Promise<void> {
       logsDir,
       state,
       supervisor,
+      handleAppUnexpectedExit,
     );
 
     state.phase = "starting HTTP Monitoring Probe";

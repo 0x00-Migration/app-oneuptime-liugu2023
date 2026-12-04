@@ -1,5 +1,40 @@
-# Lazy-load PostgreSQL SchemaMigrations, Workers FeatureSet, and OpenAPI spec prewarm to keep App under 1 GiB cgroup
+# Lazy-load PostgreSQL SchemaMigrations, Workers DataMigrations, Workers FeatureSet, and OpenAPI spec prewarm to keep App under 1 GiB cgroup
 
+diff --git a/packages/App/API/AdminHealth.ts b/packages/App/API/AdminHealth.ts
+--- a/packages/App/API/AdminHealth.ts
++++ b/packages/App/API/AdminHealth.ts
+@@ -11,13 +11,11 @@ import {
+ import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
+ import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
+ import { EnterpriseLicenseSnapshot } from "Common/Server/Enterprise/EnterpriseLicenseSnapshot";
+-import PostgresSchemaMigrations from "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index";
+ import {
+   getSharedVisitorAddresses,
+   SharedVisitorAddress,
+   SharedVisitorAddressesReport,
+ } from "Common/Server/Utils/InstanceHealth/SharedVisitorAddresses";
+-import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
+ import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
+ import Express, {
+   ExpressRequest,
+@@ -269,6 +267,8 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
+   };
+ 
+   try {
++    // eslint-disable-next-line @typescript-eslint/no-require-imports
++    const PostgresSchemaMigrations = require("Common/Server/Infrastructure/Postgres/SchemaMigrations/Index").default;
+     // Source-of-truth list of schema migrations compiled into this build.
+     const definedNames: Array<string> = distinctNames(
+       (PostgresSchemaMigrations as Array<new () => { name: string }>).map(
+@@ -374,6 +374,8 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
+   };
+ 
+   try {
++    // eslint-disable-next-line @typescript-eslint/no-require-imports
++    const DataMigrationsList = require("../FeatureSet/Workers/DataMigrations/Index").default;
+     // Ordered list of data / ClickHouse migrations compiled into this build.
+     const definedNames: Array<string> = distinctNames(
+       DataMigrationsList.map((migration: { name: string }): string => {
 diff --git a/packages/App/Index.ts b/packages/App/Index.ts
 --- a/packages/App/Index.ts
 +++ b/packages/App/Index.ts
@@ -11,7 +46,15 @@ diff --git a/packages/App/Index.ts b/packages/App/Index.ts
  import TelemetryRoutes from "./FeatureSet/Telemetry/Index";
  import AppMetricsAPI from "./API/Metrics";
  import AdminHealthAPI from "./API/AdminHealth";
-@@ -460,7 +459,9 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
+@@ -62,7 +61,6 @@ import {
+   RegisterProbeKeyWarning,
+ } from "Common/Server/EnvironmentConfig";
+ import "ejs";
+-import OpenAPIUtil from "Common/Server/Utils/OpenAPI";
+ /*
+  * Registers the on-call shift-reminder change pass with
+  * OnCallShiftChangeListeners. The on-call configuration hooks that publish
+@@ -460,7 +458,9 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      if (isFeatureSetEnabled("frontend")) {
        await FrontendRoutes.init();
      }
@@ -22,7 +65,7 @@ diff --git a/packages/App/Index.ts b/packages/App/Index.ts
 +      await WorkersRoutes.init();
      }
      if (isFeatureSetEnabled("telemetry")) {
-@@ -512,7 +513,11 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
+@@ -512,10 +512,16 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       * mount the base API; if /api/openapi/spec is hit before the timer fires,
       * OpenAPIUtil.getOpenAPISpecResponse() builds and caches it lazily on demand.
       */
@@ -35,6 +78,11 @@ diff --git a/packages/App/Index.ts b/packages/App/Index.ts
        const openApiPrewarmTimer: ReturnType<typeof setTimeout> = setTimeout(
          () => {
            try {
++            // eslint-disable-next-line @typescript-eslint/no-require-imports
++            const OpenAPIUtil = require("Common/Server/Utils/OpenAPI").default;
+             OpenAPIUtil.getOpenAPISpecResponse();
+           } catch (openApiErr) {
+             logger.error("Failed to pre-warm OpenAPI spec response:", {
 diff --git a/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts b/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts
 --- a/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts
 +++ b/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts

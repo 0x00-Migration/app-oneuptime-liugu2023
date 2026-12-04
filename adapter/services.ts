@@ -249,7 +249,7 @@ export async function startPostgres(
       "-c", "listen_addresses=",
       "-c", "shared_buffers=24MB",
       "-c", "work_mem=2MB",
-      "-c", "max_connections=40",
+      "-c", "max_connections=30",
       "-c", "max_worker_processes=4",
       "-c", "max_parallel_workers=2",
       "-c", "logging_collector=off",
@@ -508,9 +508,9 @@ function buildClickHouseConfigXml(opts: {
     <max_part_loading_threads>1</max_part_loading_threads>
     <max_part_removal_threads>1</max_part_removal_threads>
   </merge_tree>
-  <max_server_memory_usage>268435456</max_server_memory_usage>
+  <max_server_memory_usage>167772160</max_server_memory_usage>
   <max_server_memory_usage_to_ram_ratio>${opts.memRatio}</max_server_memory_usage_to_ram_ratio>
-  <mark_cache_size>4194304</mark_cache_size>
+  <mark_cache_size>2097152</mark_cache_size>
   <uncompressed_cache_size>0</uncompressed_cache_size>
   <path>${opts.chData}/</path>
   <tmp_path>${opts.chTmp}/</tmp_path>
@@ -605,8 +605,8 @@ export async function startClickHouse(
   }
 
   const effectiveMemMb = getEffectiveMemoryLimitMb();
-  const maxQueryMemBytes = 167772160;
-  const memRatio = effectiveMemMb <= 4096 ? 0.2 : 0.25;
+  const maxQueryMemBytes = 100663296;
+  const memRatio = effectiveMemMb <= 4096 ? 0.16 : 0.25;
   const usersXmlPath = path.join(chData, "users.xml");
   const configXmlPath = path.join(chData, "config.xml");
   fs.writeFileSync(usersXmlPath, buildClickHouseUsersXml(secrets.chPassword, maxQueryMemBytes), { mode: 0o600 });
@@ -688,6 +688,7 @@ export async function startOneUptimeApp(
   logsDir: string,
   state: StackState,
   sup: ServiceSupervisor,
+  onUnexpectedExit?: (reason: string) => void,
 ): Promise<void> {
   state.services.app = "starting";
   const appDir = path.join(oneuptimeDir, "packages", "App");
@@ -720,8 +721,12 @@ export async function startOneUptimeApp(
     DATABASE_USERNAME: "postgres",
     DATABASE_PASSWORD: secrets.pgPassword,
     DATABASE_NAME: "oneuptimedb",
-    DATABASE_MAX_OPEN_CONNECTIONS: "24",
-    DATABASE_MAX_QUEUE_JOB_CONNECTIONS: "8",
+    DATABASE_MAX_OPEN_CONNECTIONS: "16",
+    DATABASE_MAX_QUEUE_JOB_CONNECTIONS: "4",
+    TELEMETRY_CONCURRENCY: "4",
+    MONITOR_INGEST_CONCURRENCY: "4",
+    TELEMETRY_MONITOR_EVALUATION_CONCURRENCY: "2",
+    SESSION_REPLAY_WORKER_CONCURRENCY: "2",
     VALKEY_HOST: "127.0.0.1",
     VALKEY_PORT: String(ports.redis),
     VALKEY_PASSWORD: secrets.redisPassword,
@@ -834,7 +839,9 @@ export async function startOneUptimeApp(
     nodeBin,
     [
       "--no-node-snapshot",
-      "--max-old-space-size=512",
+      "--optimize-for-size",
+      "--max-old-space-size=448",
+      "--max-semi-space-size=4",
       "--v8-pool-size=2",
       "Index.js",
     ],
@@ -843,10 +850,18 @@ export async function startOneUptimeApp(
   sup.children.set("app", child);
   attachLogs(state, "app", child, path.join(logsDir, "app.log"));
 
+  let becameReady = false;
   let exitedEarly: string | null = null;
   child.on("exit", (code, signal) => {
-    exitedEarly = signal ? `signal ${signal}` : `code ${code ?? 1}`;
-    if (!sup.isShuttingDown()) state.services.app = "error";
+    const reason = signal ? `signal ${signal}` : `code ${code ?? 1}`;
+    exitedEarly = reason;
+    if (!sup.isShuttingDown()) {
+      state.services.app = "error";
+      if (becameReady) {
+        state.appTargetPort = null;
+        onUnexpectedExit?.(reason);
+      }
+    }
   });
 
   await waitForHttpOk(
@@ -872,6 +887,7 @@ export async function startOneUptimeApp(
     },
   );
 
+  becameReady = true;
   state.appTargetPort = ports.app;
   state.services.app = "ready";
   pushLog(state, "app", `Ready on 127.0.0.1:${ports.app}`);

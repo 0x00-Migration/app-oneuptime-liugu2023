@@ -134,8 +134,20 @@ export function renderLoadingHtml(): string {
         }
         if (Array.isArray(data.logs) && data.logs.length) {
           const logsEl = document.getElementById('logs');
-          logsEl.textContent = data.logs.slice(-15).join('\\n');
-          logsEl.scrollTop = logsEl.scrollHeight;
+          const lines = data.logs
+            .slice(-15)
+            .map((l) => String(l || '').trimEnd())
+            .filter(Boolean);
+          logsEl.textContent = lines.join('\\n');
+          const snapBottom = () => {
+            const maxScroll = Math.max(0, logsEl.scrollHeight - logsEl.clientHeight);
+            logsEl.scrollTop = maxScroll;
+          };
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(snapBottom);
+          } else {
+            snapBottom();
+          }
         }
         if (data.ready) {
           // If an acde:actions call was dispatched during cold start, hold off redirecting
@@ -213,7 +225,7 @@ export function proxyHttpRequest(
       method: req.method,
       headers,
       agent: false,
-      timeout: 30_000,
+      timeout: 90_000,
     },
     (proxyRes) => {
       const respHeaders: http.IncomingHttpHeaders = { ...proxyRes.headers };
@@ -280,6 +292,17 @@ export function proxyHttpRequest(
   proxyReq.on("error", (err) => {
     pushLog(state, "proxy", `HTTP proxy error for ${rawUrl}: ${err.message}`);
     if (!res.headersSent) {
+      if (wantsHtml) {
+        res.writeHead(503, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Retry-After": "3",
+        });
+        res.end(
+          `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="3"><title>Reconnecting to OneUptime...</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif}.box{max-width:460px;padding:24px;border-radius:12px;background:#1e293b;border:1px solid #334155}h2{margin:0 0 8px;font-size:18px}p{margin:0;color:#94a3b8;font-size:13px;line-height:1.5}</style></head><body><div class="box"><h2>Reconnecting to OneUptime...</h2><p>The local OneUptime backend is temporarily busy or restarting. This page will refresh automatically in 3 seconds.</p></div></body></html>`,
+        );
+        return;
+      }
       res.writeHead(502, { "Content-Type": "text/plain" });
     }
     res.end("Bad Gateway");
