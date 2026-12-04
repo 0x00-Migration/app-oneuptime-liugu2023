@@ -6,7 +6,7 @@
   "icon": "icon.svg",
   "entry": "/",
   "size": [1280, 820],
-  "heapMb": 1024,
+  "heapMb": 3072,
   "capabilities": {},
   "optional": [],
   "services": [],

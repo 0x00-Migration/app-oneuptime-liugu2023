@@ -476,32 +476,34 @@ function buildClickHouseConfigXml(opts: {
   <interserver_http_host>127.0.0.1</interserver_http_host>
   <interserver_http_port>${ports.chInterserver}</interserver_http_port>
   <listen_host>127.0.0.1</listen_host>
-  <max_connections>64</max_connections>
+  <max_connections>32</max_connections>
   <keep_alive_timeout>10</keep_alive_timeout>
-  <max_concurrent_queries>32</max_concurrent_queries>
-  <max_thread_pool_size>512</max_thread_pool_size>
-  <max_thread_pool_free_size>8</max_thread_pool_free_size>
-  <thread_pool_queue_size>512</thread_pool_queue_size>
-  <io_thread_pool_size>4</io_thread_pool_size>
-  <max_io_thread_pool_size>8</max_io_thread_pool_size>
-  <max_io_thread_pool_free_size>2</max_io_thread_pool_free_size>
-  <background_pool_size>4</background_pool_size>
+  <max_concurrent_queries>16</max_concurrent_queries>
+  <concurrent_threads_soft_limit_num>4</concurrent_threads_soft_limit_num>
+  <max_thread_pool_size>96</max_thread_pool_size>
+  <max_thread_pool_free_size>4</max_thread_pool_free_size>
+  <thread_pool_queue_size>256</thread_pool_queue_size>
+  <io_thread_pool_size>2</io_thread_pool_size>
+  <max_io_thread_pool_size>4</max_io_thread_pool_size>
+  <max_io_thread_pool_free_size>1</max_io_thread_pool_free_size>
+  <background_pool_size>2</background_pool_size>
   <background_merges_mutations_concurrency_ratio>2</background_merges_mutations_concurrency_ratio>
-  <background_schedule_pool_size>4</background_schedule_pool_size>
-  <background_distributed_schedule_pool_size>2</background_distributed_schedule_pool_size>
-  <background_message_broker_schedule_pool_size>2</background_message_broker_schedule_pool_size>
-  <background_buffer_flush_schedule_pool_size>2</background_buffer_flush_schedule_pool_size>
-  <background_fetches_pool_size>2</background_fetches_pool_size>
-  <background_move_pool_size>2</background_move_pool_size>
-  <background_common_pool_size>2</background_common_pool_size>
-  <tables_loader_foreground_pool_size>2</tables_loader_foreground_pool_size>
-  <tables_loader_background_pool_size>2</tables_loader_background_pool_size>
+  <background_schedule_pool_size>2</background_schedule_pool_size>
+  <background_distributed_schedule_pool_size>1</background_distributed_schedule_pool_size>
+  <background_message_broker_schedule_pool_size>1</background_message_broker_schedule_pool_size>
+  <background_buffer_flush_schedule_pool_size>1</background_buffer_flush_schedule_pool_size>
+  <background_fetches_pool_size>1</background_fetches_pool_size>
+  <background_move_pool_size>1</background_move_pool_size>
+  <background_common_pool_size>1</background_common_pool_size>
+  <tables_loader_foreground_pool_size>1</tables_loader_foreground_pool_size>
+  <tables_loader_background_pool_size>1</tables_loader_background_pool_size>
+  <asynchronous_metrics_update_period_s>60</asynchronous_metrics_update_period_s>
   <merge_tree>
-    <number_of_free_entries_in_pool_to_lower_max_size_of_merge>2</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
-    <number_of_free_entries_in_pool_to_execute_mutation>4</number_of_free_entries_in_pool_to_execute_mutation>
-    <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>4</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
-    <max_part_loading_threads>2</max_part_loading_threads>
-    <max_part_removal_threads>2</max_part_removal_threads>
+    <number_of_free_entries_in_pool_to_lower_max_size_of_merge>1</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
+    <number_of_free_entries_in_pool_to_execute_mutation>1</number_of_free_entries_in_pool_to_execute_mutation>
+    <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>1</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
+    <max_part_loading_threads>1</max_part_loading_threads>
+    <max_part_removal_threads>1</max_part_removal_threads>
   </merge_tree>
   <max_server_memory_usage_to_ram_ratio>${opts.memRatio}</max_server_memory_usage_to_ram_ratio>
   <mark_cache_size>33554432</mark_cache_size>
