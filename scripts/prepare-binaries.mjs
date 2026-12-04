@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -150,11 +150,70 @@ async function prepareNode() {
   }
 }
 
+// Core system libraries provided by every Linux distro (glibc + libgcc/libstdc++).
+// Everything else (libssl.so.3, libcrypto.so.3, libxml2.so.2, libicu*, krb5, lz4, zstd, etc.)
+// is bundled into postgres/lib/ so PostgreSQL runs cleanly on rolling distros like Dopame OS
+// (which ships OpenSSL 4 / libxml2.so.16 rather than OpenSSL 3 / libxml2.so.2).
+const SYSTEM_CORE_LIB_RE =
+  /^(linux-vdso\.so|ld-linux.*\.so|libc\.so\.|libm\.so\.|libdl\.so\.|librt\.so\.|libpthread\.so\.|libresolv\.so\.|libgcc_s\.so\.|libstdc\+\+\.so\.)/;
+
+function bundlePostgresSharedLibs(stageDir) {
+  if (process.platform !== "linux") return;
+  const libDir = path.join(stageDir, "lib");
+  fs.mkdirSync(libDir, { recursive: true });
+
+  const bins = ["initdb", "postgres"]
+    .map((b) => path.join(stageDir, "bin", b))
+    .filter((p) => fs.existsSync(p));
+
+  const copied = new Set();
+  const missing = new Set();
+  const env = {
+    ...process.env,
+    LD_LIBRARY_PATH: `${libDir}${process.env.LD_LIBRARY_PATH ? `:${process.env.LD_LIBRARY_PATH}` : ""}`,
+  };
+
+  for (const bin of bins) {
+    const res = spawnSync("ldd", [bin], { encoding: "utf8", env });
+    if (res.status !== 0) {
+      throw new Error(`ldd failed on ${bin}: ${res.stderr || res.stdout}`);
+    }
+    for (const line of res.stdout.split("\n")) {
+      const m = line.match(/^\s*(\S+)\s+=>\s+(\S+)/);
+      if (!m) continue;
+      const [, soname, resolved] = m;
+      if (SYSTEM_CORE_LIB_RE.test(soname)) continue;
+      if (resolved === "not") {
+        missing.add(`${path.basename(bin)}: ${soname}`);
+        continue;
+      }
+      if (!fs.existsSync(resolved)) continue;
+      const dest = path.join(libDir, soname);
+      // Skip libs already inside stage/lib (e.g. libpq.so.5)
+      if (path.resolve(resolved).startsWith(path.resolve(libDir) + path.sep)) continue;
+      if (!fs.existsSync(dest)) {
+        fs.copyFileSync(fs.realpathSync(resolved), dest);
+        fs.chmodSync(dest, 0o755);
+        copied.add(soname);
+      }
+    }
+  }
+
+  if (missing.size > 0) {
+    throw new Error(
+      `Missing shared libraries while bundling PostgreSQL:\n  ${[...missing].join("\n  ")}`,
+    );
+  }
+  console.log(
+    `[binaries] bundled ${copied.size} shared libs into postgres/lib: ${[...copied].sort().join(", ")}`,
+  );
+}
+
 async function preparePostgres() {
   const outArchive = path.join(ARCHIVES_DIR, "postgres-linux-x64.tar.gz");
   const cacheOut = path.join(
     CACHE_DIR,
-    `postgres-${VERSIONS.postgres}-linux-x64.tar.gz`,
+    `postgres-${VERSIONS.postgres}-selfcontained-linux-x64.tar.gz`,
   );
   if (!process.env.CI && fs.existsSync(cacheOut) && fs.statSync(cacheOut).size > 0) {
     fs.copyFileSync(cacheOut, outArchive);
@@ -165,7 +224,8 @@ async function preparePostgres() {
   const tmpOut = `${cacheOut}.tmp`;
 
   // Prefer GitHub Releases (theseus-rs/postgresql-binaries, never 429 on GitHub Actions)
-  // Always repack as gzip (.tar.gz) so runtime extraction only needs `tar -xzf` (no `xz` binary required).
+  // Always repack as gzip (.tar.gz) with self-contained shared libs so runtime extraction only
+  // needs `tar -xzf` (no `xz` binary, no host OpenSSL 3 / libxml2.so.2 required).
   const rawTarGz = path.join(
     CACHE_DIR,
     `postgresql-${VERSIONS.postgres}-x86_64-unknown-linux-gnu.tar.gz`,
@@ -176,6 +236,7 @@ async function preparePostgres() {
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), "ou-pg-"));
     try {
       await run("tar", ["-xzf", rawTarGz, "--strip-components=1", "-C", stage]);
+      bundlePostgresSharedLibs(stage);
       await run("tar", ["-czf", tmpOut, "-C", stage, "."]);
       packed = true;
     } finally {
@@ -218,6 +279,7 @@ with zipfile.ZipFile(jar_path, "r") as z:
         tmpTxz,
       ]);
       await run("tar", ["-xJf", tmpTxz, "-C", stage]);
+      bundlePostgresSharedLibs(stage);
       await run("tar", ["-czf", tmpOut, "-C", stage, "."]);
     } finally {
       fs.rmSync(tmpTxz, { force: true });
