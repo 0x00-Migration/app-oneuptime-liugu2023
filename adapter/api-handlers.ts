@@ -1,8 +1,10 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import os from "node:os";
 import path from "node:path";
-import { getDirSizeBytes, readRequestBody, runCommand, sendJson } from "./process-utils";
+import { getDirSizeBytes, getMountFsType, readRequestBody, runCommand, sendJson } from "./process-utils";
 import {
   getTestEndpointSnapshot,
   hitBuiltInTestEndpoint,
@@ -147,16 +149,59 @@ export async function handleSaveExport(
     }
     const rawName = (body.filename || "oneuptime-export.txt").trim();
     const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_") || "oneuptime-export.txt";
-    const exportsDir = path.join(dataRoot, "exports");
-    fs.mkdirSync(exportsDir, { recursive: true });
-    const fullPath = path.join(exportsDir, safeName);
-    fs.writeFileSync(fullPath, body.content, "utf8");
+    const homeDir = process.env.HOME?.trim() || os.homedir();
+    const homeFs = getMountFsType(homeDir);
+
+    // Save to ~/ when ~/ is persistent disk; inside bwrap (where ~/ is tmpfs), save to both
+    // ~/ (for immediate access) and persistent <dataRoot>/exports/ so files never vanish on close.
+    const persistentDir = path.join(dataRoot, "exports");
+    fs.mkdirSync(persistentDir, { recursive: true });
+    const persistentPath = path.join(persistentDir, safeName);
+    fs.writeFileSync(persistentPath, body.content, "utf8");
+
+    let savedDir = homeDir;
+    let savedPath = path.join(homeDir, safeName);
+    try {
+      fs.writeFileSync(savedPath, body.content, "utf8");
+    } catch {
+      savedDir = persistentDir;
+      savedPath = persistentPath;
+    }
+
     sendJson(res, 200, {
       ok: true,
       filename: safeName,
-      savedPath: fullPath,
+      savedPath: homeFs === "tmpfs" ? persistentPath : savedPath,
+      savedDir: homeFs === "tmpfs" ? persistentDir : savedDir,
+      homePath: savedPath,
+      persistentPath,
       sizeBytes: Buffer.byteLength(body.content, "utf8"),
     });
+  } catch (err) {
+    sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+export async function handleOpenPath(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<void> {
+  try {
+    const body = parseJsonBody<{ path?: string }>(await readRequestBody(req));
+    const targetPath = (body?.path || "").trim();
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      sendJson(res, 404, { error: "Path not found" });
+      return;
+    }
+    const child = spawn("xdg-open", [targetPath], {
+      detached: true,
+      stdio: "ignore",
+    });
+    child.on("error", () => {
+      // ignore if xdg-open unavailable in sandbox
+    });
+    child.unref();
+    sendJson(res, 200, { ok: true, opened: targetPath });
   } catch (err) {
     sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
   }

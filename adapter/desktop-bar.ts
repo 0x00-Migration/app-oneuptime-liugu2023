@@ -125,11 +125,14 @@ export const DESKTOP_BAR_JS = `(function () {
       '#acde-oneuptime-modal .ou-toast.err { background: #450a0a; border-color: #991b1b; color: #fecaca; }',
       '#acde-oneuptime-modal pre { margin: 12px 0 0; padding: 12px; border-radius: 8px; background: #020617; border: 1px solid #1e293b; color: #cbd5e1; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; }',
       '#acde-oneuptime-modal .ou-status { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: #1e293b; font-size: 12px; }',
-      'div[role="dialog"][aria-modal="true"] { position: fixed !important; inset: 0 !important; z-index: 2147483500 !important; }',
+      'html:has([data-testid="navbar-menu-panel"]), body:has([data-testid="navbar-menu-panel"]), html.ou-modal-lock, body.ou-modal-lock { overflow: hidden !important; height: 100vh !important; }',
+      'div[role="dialog"][aria-modal="true"]:not(#acde-oneuptime-modal) { position: fixed !important; inset: 0 !important; z-index: 2147483500 !important; overflow: hidden !important; }',
       '[data-testid="navbar-menu-backdrop"] { display: none !important; }',
-      'div[role="dialog"][aria-modal="true"] > div:last-child { position: fixed !important; inset: 0 !important; background: rgba(15, 23, 42, 0.55) !important; overflow-y: auto !important; padding: 52px 24px 24px !important; }',
-      'div[role="dialog"][aria-modal="true"] > div:last-child > div { display: block !important; min-height: auto !important; padding: 0 !important; }',
-      '[data-testid="navbar-menu-panel"] { position: relative !important; top: auto !important; left: auto !important; right: auto !important; margin: 0 auto !important; width: 100% !important; max-width: 860px !important; max-height: calc(100vh - 84px) !important; background: #ffffff !important; color: #111827 !important; border: 1px solid #cbd5e1 !important; border-radius: 12px !important; overflow-y: auto !important; opacity: 1 !important; transform: none !important; transition: none !important; visibility: visible !important; }'
+      'div[role="dialog"][aria-modal="true"]:not(#acde-oneuptime-modal) > div:last-child { position: fixed !important; inset: 0 !important; background: rgba(15, 23, 42, 0.55) !important; overflow: hidden !important; padding: 52px 24px 24px !important; }',
+      'div[role="dialog"][aria-modal="true"]:not(#acde-oneuptime-modal) > div:last-child > div { display: block !important; min-height: auto !important; padding: 0 !important; }',
+      '[data-testid="navbar-menu-panel"] { position: relative !important; top: auto !important; left: auto !important; right: auto !important; margin: 0 auto !important; width: 100% !important; max-width: 860px !important; max-height: calc(100vh - 84px) !important; background: #ffffff !important; color: #111827 !important; border: 1px solid #cbd5e1 !important; border-radius: 12px !important; overflow-y: auto !important; opacity: 1 !important; transform: none !important; transition: none !important; visibility: visible !important; }',
+      '.ou-save-card { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: #052e16; border: 1px solid #166534; color: #dcfce7; font-size: 12px; }',
+      '.ou-save-card .ou-save-actions { display: flex; gap: 8px; margin-top: 8px; }'
     ].join('\\n');
     document.head.appendChild(style);
 
@@ -161,6 +164,8 @@ export const DESKTOP_BAR_JS = `(function () {
     function closeModal() {
       backdrop.classList.remove('open');
       modal.innerHTML = '';
+      document.documentElement.classList.remove('ou-modal-lock');
+      document.body.classList.remove('ou-modal-lock');
     }
 
     backdrop.addEventListener('click', function (ev) {
@@ -175,6 +180,8 @@ export const DESKTOP_BAR_JS = `(function () {
         '<h2><span id="ou-modal-title">' + title + '</span><button type="button" id="ou-modal-close" aria-label="Close Dialog">Close</button></h2>' +
         bodyHtml;
       backdrop.classList.add('open');
+      document.documentElement.classList.add('ou-modal-lock');
+      document.body.classList.add('ou-modal-lock');
       var closeBtn = document.getElementById('ou-modal-close');
       if (closeBtn) closeBtn.onclick = closeModal;
     }
@@ -183,6 +190,22 @@ export const DESKTOP_BAR_JS = `(function () {
       return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
         return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
       });
+    }
+
+    async function openLocalPath(targetPath, feedbackEl) {
+      try {
+        var r = await fetch('/__acde/open-path', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: targetPath })
+        });
+        if (!r.ok && feedbackEl) {
+          feedbackEl.textContent = '无法调用系统打开，路径已复制到剪贴板: ' + targetPath;
+        }
+      } catch (_) {}
+      if (navigator.clipboard && targetPath) {
+        navigator.clipboard.writeText(targetPath).catch(function () {});
+      }
     }
 
     async function saveExportFile(filename, content, statusEl) {
@@ -202,11 +225,31 @@ export const DESKTOP_BAR_JS = `(function () {
         if (navigator.clipboard && content) {
           navigator.clipboard.writeText(content).catch(function () {});
         }
-        if (statusEl) {
+        var oldCard = document.getElementById('ou-save-success-card');
+        if (oldCard) oldCard.remove();
+        var card = document.createElement('div');
+        card.id = 'ou-save-success-card';
+        card.className = 'ou-save-card';
+        card.innerHTML =
+          '<div><strong>保存成功</strong> (' + Math.max(1, Math.round(d.sizeBytes / 1024)) + ' KB)：<code>' + escapeHtml(d.savedPath) + '</code></div>' +
+          '<div class="ou-save-actions">' +
+            '<button type="button" class="primary" id="ou-open-saved-file">打开文件</button>' +
+            '<button type="button" id="ou-open-saved-dir">打开文件夹</button>' +
+          '</div>' +
+          '<div id="ou-open-feedback" style="margin-top:6px;font-size:11px;color:#86efac;"></div>';
+        if (statusEl && statusEl.parentNode) {
+          statusEl.parentNode.insertBefore(card, statusEl.nextSibling);
           statusEl.textContent =
             statusEl.textContent.replace(/ \\| (Saving|Saved|Save failed|Copied).*$/, '') +
-            ' | Saved to ' + d.savedPath + ' (' + Math.max(1, Math.round(d.sizeBytes / 1024)) + ' KB)';
+            ' | Saved: ' + d.filename;
         }
+        var fb = document.getElementById('ou-open-feedback');
+        document.getElementById('ou-open-saved-file').onclick = function () {
+          openLocalPath(d.savedPath, fb);
+        };
+        document.getElementById('ou-open-saved-dir').onclick = function () {
+          openLocalPath(d.savedDir, fb);
+        };
       } catch (e) {
         if (statusEl) {
           statusEl.textContent =
