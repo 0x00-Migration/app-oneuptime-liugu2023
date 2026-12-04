@@ -679,14 +679,12 @@ export async function startClickHouse(
 }
 
 export function shouldRunResidentClickHouse(): boolean {
-  if (process.env.ENABLE_CLICKHOUSE === "true") return true;
-  if (process.env.ENABLE_CLICKHOUSE === "false") return false;
-  // ClickHouse static binary (~645 MB RSS / 113 threads) + OneUptime App (~465 MB) + WebView (~280 MB)
-  // exceeds Dopame OS's 1024 MiB cgroup memory.high and freezes both App and GUI.
-  // Inside <= 1536 MiB cgroups, run ClickHouse only during first-run Migrate.js and keep App running
-  // with OneUptime's built-in CLICKHOUSE_CONNECT_NON_FATAL=true (all core monitoring, incidents, and
-  // status pages run on PostgreSQL + Redis).
-  return getEffectiveMemoryLimitMb() > 1536;
+  // Inside Dopame OS bwrap (--unshare-cgroup), /sys/fs/cgroup is hidden so cgroup memory.max
+  // cannot be read from inside the sandbox, yet the host enforces a hard 1024 MiB cgroup limit.
+  // Default to on-demand ClickHouse (runs during first-launch Migrate.js, then stops to free
+  // ~645 MB RSS & 113 threads so OneUptime App + Postgres + Redis + Dashboard WebView stay well
+  // below memory.high). Set ENABLE_CLICKHOUSE=true to force resident ClickHouse.
+  return process.env.ENABLE_CLICKHOUSE === "true";
 }
 
 export async function stopService(
