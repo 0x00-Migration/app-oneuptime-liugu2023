@@ -207,11 +207,10 @@ export function renderLoadingHtml(): string {
           const doc = new DOMParser().parseFromString(html, 'text/html');
           if (doc.title) document.title = doc.title;
 
-          // Remove ONLY shell style and our previously managed head nodes; NEVER delete Tailwind's live <style> sheet!
+          // Remove ONLY shell style and our previously managed head/body script nodes; NEVER delete Tailwind's live <style> sheet!
           const shellStyle = document.getElementById('ou-shell-style');
           if (shellStyle) shellStyle.remove();
-          const oldManaged = document.head.querySelectorAll('[data-ou-managed="1"]');
-          oldManaged.forEach((el) => el.remove());
+          document.querySelectorAll('[data-ou-managed="1"]').forEach((el) => el.remove());
 
           const scriptSpecs = [];
           const collectNode = (el) => {

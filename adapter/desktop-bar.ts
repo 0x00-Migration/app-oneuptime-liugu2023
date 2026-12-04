@@ -445,15 +445,22 @@ export const DESKTOP_BAR_JS = `(function () {
     };
 
     ensureAccessibleLabels(document.body);
-    var labelScheduled = false;
+    if (window.__ONEUPTIME_BAR_OBS__) {
+      try { window.__ONEUPTIME_BAR_OBS__.disconnect(); } catch (_) {}
+      window.__ONEUPTIME_BAR_OBS__ = null;
+    }
+    if (window.__ONEUPTIME_BAR_TIMER__) {
+      clearTimeout(window.__ONEUPTIME_BAR_TIMER__);
+      window.__ONEUPTIME_BAR_TIMER__ = null;
+    }
     var obs = new MutationObserver(function () {
-      if (labelScheduled) return;
-      labelScheduled = true;
-      (window.requestAnimationFrame || function (fn) { setTimeout(fn, 50); })(function () {
-        labelScheduled = false;
+      if (window.__ONEUPTIME_BAR_TIMER__) return;
+      window.__ONEUPTIME_BAR_TIMER__ = setTimeout(function () {
+        window.__ONEUPTIME_BAR_TIMER__ = null;
         ensureAccessibleLabels(document.body);
-      });
+      }, 1000);
     });
+    window.__ONEUPTIME_BAR_OBS__ = obs;
     obs.observe(document.body, { childList: true, subtree: true });
   }
 

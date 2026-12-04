@@ -30,7 +30,10 @@ export function pushLog(state: StackState, tag: string, line: string): void {
     state.logs.splice(0, state.logs.length - MAX_LOG_LINES);
   }
   console.log(entry);
-  if (gatewayLogPath && (tag === "boot" || tag === "proxy" || tag === "probe" || tag === "test-endpoint")) {
+  if (
+    gatewayLogPath &&
+    (tag === "boot" || tag === "proxy" || tag === "probe" || tag === "test-endpoint" || tag === "clickhouse")
+  ) {
     try {
       fs.appendFileSync(
         gatewayLogPath,
