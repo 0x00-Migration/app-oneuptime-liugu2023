@@ -58,7 +58,7 @@ export function renderLoadingHtml(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Starting OneUptime...</title>
   <script type="module" src="/acde-actions-bridge.js"></script>
-  <style>
+  <style id="ou-shell-style">
     :root { color-scheme: light dark; }
     * { box-sizing: border-box; }
     body {
@@ -117,10 +117,27 @@ export function renderLoadingHtml(): string {
   <script>
     (function () {
       const executedModuleUrls = new Set();
+      const loadedSingletonScripts = new Set();
       let navInFlight = false;
+
+      function isSingletonScript(src) {
+        if (!src) return null;
+        if (src.includes('tailwind-3.4.5.js')) return 'tailwind-play-cdn';
+        if (src.includes('tailwind-reading-direction.js')) return 'tailwind-reading-direction';
+        return null;
+      }
 
       function loadScriptSequential(spec) {
         return new Promise((resolve) => {
+          const singletonKey = isSingletonScript(spec.src);
+          if (singletonKey) {
+            if (loadedSingletonScripts.has(singletonKey)) {
+              resolve();
+              return;
+            }
+            loadedSingletonScripts.add(singletonKey);
+          }
+
           const s = document.createElement('script');
           if (spec.type) s.type = spec.type;
           if (spec.noModule) s.noModule = true;
@@ -142,7 +159,13 @@ export function renderLoadingHtml(): string {
             s.onerror = () => resolve();
             document.body.appendChild(s);
           } else {
-            s.textContent = spec.text || '';
+            const raw = (spec.text || '').trim();
+            if (!raw) {
+              resolve();
+              return;
+            }
+            // Wrap classic inline scripts in an IIFE so top-level let/const never collide across navigations.
+            s.textContent = spec.type === 'module' ? raw : '(function(){\\n' + raw + '\\n})();';
             document.body.appendChild(s);
             resolve();
           }
@@ -184,8 +207,10 @@ export function renderLoadingHtml(): string {
           const doc = new DOMParser().parseFromString(html, 'text/html');
           if (doc.title) document.title = doc.title;
 
-          // Remove previous shell/app styles and links while preserving acde-actions-bridge.js
-          const oldManaged = document.head.querySelectorAll('style, link[rel="stylesheet"], [data-ou-managed="1"]');
+          // Remove ONLY shell style and our previously managed head nodes; NEVER delete Tailwind's live <style> sheet!
+          const shellStyle = document.getElementById('ou-shell-style');
+          if (shellStyle) shellStyle.remove();
+          const oldManaged = document.head.querySelectorAll('[data-ou-managed="1"]');
           oldManaged.forEach((el) => el.remove());
 
           const scriptSpecs = [];
@@ -202,7 +227,15 @@ export function renderLoadingHtml(): string {
               });
               return;
             }
-            if (el.tagName === 'LINK' || el.tagName === 'STYLE' || el.tagName === 'META') {
+            if (el.tagName === 'LINK') {
+              const rel = (el.getAttribute('rel') || '').toLowerCase();
+              if (rel === 'apple-touch-startup-image' || rel === 'preload') return;
+              const clone = document.importNode(el, true);
+              clone.setAttribute('data-ou-managed', '1');
+              document.head.appendChild(clone);
+              return;
+            }
+            if (el.tagName === 'STYLE' || el.tagName === 'META') {
               const clone = document.importNode(el, true);
               clone.setAttribute('data-ou-managed', '1');
               document.head.appendChild(clone);
@@ -234,6 +267,7 @@ export function renderLoadingHtml(): string {
           // Allow desktop-bar to re-inject after body replacement
           window.__ONEUPTIME_ACDE_BAR_LOADED__ = false;
 
+          await new Promise((r) => setTimeout(r, 0));
           for (const spec of scriptSpecs) {
             await loadScriptSequential(spec);
           }
