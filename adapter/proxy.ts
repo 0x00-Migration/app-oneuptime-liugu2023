@@ -146,12 +146,13 @@ export function renderLoadingHtml(): string {
           if (spec.src) {
             let src = spec.src;
             if (spec.type === 'module') {
+              // Never append cache-busting query params to ES modules: each unique module URL
+              // stays pinned forever in the JS engine module map (~180 MB per Dashboard reload).
               if (executedModuleUrls.has(src)) {
-                const sep = src.includes('?') ? '&' : '?';
-                src = src + sep + '_ou_reload=' + Date.now();
-              } else {
-                executedModuleUrls.add(src);
+                resolve();
+                return;
               }
+              executedModuleUrls.add(src);
             }
             s.src = src;
             s.async = false;
@@ -182,6 +183,22 @@ export function renderLoadingHtml(): string {
             return;
           }
           const reqPath = parsedTarget.pathname + parsedTarget.search + parsedTarget.hash;
+          const targetArea = appAreaOf(parsedTarget.pathname);
+          // Same-app navigation (e.g. clicking Dashboard or Refresh while already inside /dashboard):
+          // NEVER re-fetch HTML or re-execute the 180 MB React ES module bundle.
+          if (currentAppArea && targetArea === currentAppArea && !(opts && opts.forceHtml)) {
+            if (!(opts && opts.fromPopstate)) {
+              try {
+                if (opts && opts.replace) {
+                  window.history.replaceState(null, '', reqPath);
+                } else {
+                  window.history.pushState(null, '', reqPath);
+                }
+                window.dispatchEvent(new PopStateEvent('popstate'));
+              } catch (_) {}
+            }
+            return;
+          }
           const res = await fetch(reqPath, {
             credentials: 'same-origin',
             cache: 'no-store',

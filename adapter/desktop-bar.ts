@@ -125,7 +125,7 @@ export const DESKTOP_BAR_JS = `(function () {
       '#acde-oneuptime-modal pre { margin: 12px 0 0; padding: 12px; border-radius: 8px; background: #020617; border: 1px solid #1e293b; color: #cbd5e1; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; }',
       '#acde-oneuptime-modal .ou-status { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: #1e293b; font-size: 12px; }',
       '[data-testid="navbar-menu-backdrop"] { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: rgba(15, 23, 42, 0.55) !important; }',
-      '[data-testid="navbar-menu-panel"] { position: fixed !important; top: 56px !important; left: 50% !important; transform: translateX(-50%) !important; margin: 0 !important; width: min(860px, calc(100vw - 48px)) !important; max-width: 860px !important; max-height: calc(100vh - 88px) !important; overflow-y: auto !important; opacity: 1 !important; z-index: 2147483500 !important; }'
+      '[data-testid="navbar-menu-panel"] { position: fixed !important; top: 56px !important; left: 80px !important; right: 80px !important; width: auto !important; max-width: 860px !important; margin: 0 auto !important; transform: none !important; max-height: calc(100vh - 88px) !important; overflow-y: auto !important; opacity: 1 !important; visibility: visible !important; z-index: 2147483500 !important; }'
     ].join('\\n');
     document.head.appendChild(style);
 
@@ -217,11 +217,32 @@ export const DESKTOP_BAR_JS = `(function () {
     };
 
     document.getElementById('ou-btn-refresh').onclick = function () {
-      var cur = window.location.pathname + window.location.search + window.location.hash;
-      if (typeof window.__ONEUPTIME_SOFT_NAVIGATE__ === 'function') {
-        window.__ONEUPTIME_SOFT_NAVIGATE__(cur || '/dashboard', { replace: true });
-      } else {
-        window.location.reload();
+      // Trigger in-page refresh buttons (tables/cards) first with zero ES module reload and zero RAM leak.
+      var refreshBtns = document.querySelectorAll(
+        'button[aria-label*="Refresh" i], button[title*="Refresh" i], button[aria-label*="刷新"], button[title*="刷新"]'
+      );
+      var clicked = false;
+      for (var i = 0; i < refreshBtns.length; i++) {
+        var b = refreshBtns[i];
+        if (b.id === 'ou-btn-refresh') continue;
+        try {
+          b.click();
+          clicked = true;
+        } catch (_) {}
+      }
+      if (!clicked) {
+        try {
+          var cur = window.location.pathname + window.location.search;
+          var sep = window.location.search ? '&' : '?';
+          window.history.replaceState(null, '', cur + sep + '_r=' + Date.now());
+          window.dispatchEvent(new PopStateEvent('popstate'));
+          setTimeout(function () {
+            try {
+              window.history.replaceState(null, '', cur);
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            } catch (_) {}
+          }, 50);
+        } catch (_) {}
       }
     };
 
