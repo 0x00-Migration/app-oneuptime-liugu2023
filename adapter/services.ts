@@ -748,6 +748,19 @@ export async function startOneUptimeApp(
     LOG_LEVEL: "INFO",
     UV_THREADPOOL_SIZE: "2",
   };
+  // Strip Dopame OS bwrap's env proxy vars so axios / Node 24 NODE_USE_ENV_PROXY never
+  // hijack internal 127.0.0.1 loopback traffic (ClickHouse / App) through 127.0.0.1:3128.
+  for (const k of [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NODE_USE_ENV_PROXY",
+  ]) {
+    delete baseEnv[k];
+  }
 
   // Run one-shot Migrate.js before App starts whenever Postgres or ClickHouse hasn't been
   // migrated yet. Running migrations in a short-lived process frees ~160 MB of migration
@@ -880,10 +893,15 @@ export async function startOneUptimeProbe(
     ? existingNoProxy
     : `${existingNoProxy},acde.local`;
 
+  const upstreamHttpProxy = process.env.HTTP_PROXY || process.env.http_proxy || "";
+  const upstreamHttpsProxy = process.env.HTTPS_PROXY || process.env.https_proxy || "";
+
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     NO_PROXY: mergedNoProxy,
     no_proxy: mergedNoProxy,
+    ...(upstreamHttpProxy ? { HTTP_PROXY_URL: upstreamHttpProxy } : {}),
+    ...(upstreamHttpsProxy ? { HTTPS_PROXY_URL: upstreamHttpsProxy } : {}),
     NODE_ENV: "production",
     PRODUCTION: "true",
     BIND_HOST: "127.0.0.1",
@@ -907,6 +925,20 @@ export async function startOneUptimeProbe(
     LOG_LEVEL: "INFO",
     UV_THREADPOOL_SIZE: "2",
   };
+  // Pass external proxy solely through OneUptime's own HTTP_PROXY_URL / HTTPS_PROXY_URL
+  // (which honors NO_PROXY for 127.0.0.1) and strip standard env proxy vars so axios &
+  // Node 24 NODE_USE_ENV_PROXY never route localhost /probe-ingest/register via 127.0.0.1:3128.
+  for (const k of [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NODE_USE_ENV_PROXY",
+  ]) {
+    delete env[k];
+  }
 
   const child = spawn(
     nodeBin,
