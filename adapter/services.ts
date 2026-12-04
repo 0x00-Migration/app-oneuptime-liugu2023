@@ -250,7 +250,9 @@ export async function startPostgres(
       "-k", pgSockDir,
       "-c", "listen_addresses=",
       "-c", `shared_buffers=${pgSharedBuffers}`,
-      "-c", "max_connections=100",
+      "-c", "max_connections=60",
+      "-c", "max_worker_processes=4",
+      "-c", "max_parallel_workers=2",
       "-c", "logging_collector=off",
     ],
     { env: pgEnv, stdio: ["ignore", "pipe", "pipe"] },
@@ -411,6 +413,7 @@ function buildClickHouseUsersXml(password: string, maxQueryMemBytes: number): st
   <profiles>
     <default>
       <max_memory_usage>${maxQueryMemBytes}</max_memory_usage>
+      <max_threads>2</max_threads>
       <load_balancing>random</load_balancing>
       <async_insert_busy_timeout_ms>1000</async_insert_busy_timeout_ms>
     </default>
@@ -473,21 +476,33 @@ function buildClickHouseConfigXml(opts: {
   <interserver_http_host>127.0.0.1</interserver_http_host>
   <interserver_http_port>${ports.chInterserver}</interserver_http_port>
   <listen_host>127.0.0.1</listen_host>
-  <max_connections>128</max_connections>
+  <max_connections>64</max_connections>
   <keep_alive_timeout>10</keep_alive_timeout>
-  <max_concurrent_queries>64</max_concurrent_queries>
-  <max_thread_pool_size>1024</max_thread_pool_size>
-  <max_thread_pool_free_size>32</max_thread_pool_free_size>
-  <thread_pool_queue_size>1024</thread_pool_queue_size>
-  <background_schedule_pool_size>8</background_schedule_pool_size>
-  <background_distributed_schedule_pool_size>4</background_distributed_schedule_pool_size>
-  <background_message_broker_schedule_pool_size>4</background_message_broker_schedule_pool_size>
-  <background_buffer_flush_schedule_pool_size>4</background_buffer_flush_schedule_pool_size>
-  <background_fetches_pool_size>4</background_fetches_pool_size>
-  <background_move_pool_size>4</background_move_pool_size>
-  <background_common_pool_size>4</background_common_pool_size>
-  <tables_loader_foreground_pool_size>4</tables_loader_foreground_pool_size>
-  <tables_loader_background_pool_size>4</tables_loader_background_pool_size>
+  <max_concurrent_queries>32</max_concurrent_queries>
+  <max_thread_pool_size>512</max_thread_pool_size>
+  <max_thread_pool_free_size>8</max_thread_pool_free_size>
+  <thread_pool_queue_size>512</thread_pool_queue_size>
+  <io_thread_pool_size>4</io_thread_pool_size>
+  <max_io_thread_pool_size>8</max_io_thread_pool_size>
+  <max_io_thread_pool_free_size>2</max_io_thread_pool_free_size>
+  <background_pool_size>4</background_pool_size>
+  <background_merges_mutations_concurrency_ratio>2</background_merges_mutations_concurrency_ratio>
+  <background_schedule_pool_size>4</background_schedule_pool_size>
+  <background_distributed_schedule_pool_size>2</background_distributed_schedule_pool_size>
+  <background_message_broker_schedule_pool_size>2</background_message_broker_schedule_pool_size>
+  <background_buffer_flush_schedule_pool_size>2</background_buffer_flush_schedule_pool_size>
+  <background_fetches_pool_size>2</background_fetches_pool_size>
+  <background_move_pool_size>2</background_move_pool_size>
+  <background_common_pool_size>2</background_common_pool_size>
+  <tables_loader_foreground_pool_size>2</tables_loader_foreground_pool_size>
+  <tables_loader_background_pool_size>2</tables_loader_background_pool_size>
+  <merge_tree>
+    <number_of_free_entries_in_pool_to_lower_max_size_of_merge>2</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
+    <number_of_free_entries_in_pool_to_execute_mutation>4</number_of_free_entries_in_pool_to_execute_mutation>
+    <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>4</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
+    <max_part_loading_threads>2</max_part_loading_threads>
+    <max_part_removal_threads>2</max_part_removal_threads>
+  </merge_tree>
   <max_server_memory_usage_to_ram_ratio>${opts.memRatio}</max_server_memory_usage_to_ram_ratio>
   <mark_cache_size>33554432</mark_cache_size>
   <uncompressed_cache_size>0</uncompressed_cache_size>
@@ -738,7 +753,8 @@ export async function startOneUptimeApp(
     ALLOW_PRIVATE_NETWORK_WEBHOOKS: "true",
     DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES: "false",
     LOG_LEVEL: "INFO",
-    NODE_OPTIONS: `--max-old-space-size=${appHeapMb}`,
+    UV_THREADPOOL_SIZE: "2",
+    NODE_OPTIONS: `--max-old-space-size=${appHeapMb} --v8-pool-size=2`,
   };
 
   const child = spawn(
@@ -831,7 +847,8 @@ export async function startOneUptimeProbe(
     BILLING_ENABLED: "false",
     DISABLE_TELEMETRY: "true",
     LOG_LEVEL: "INFO",
-    NODE_OPTIONS: `--max-old-space-size=${probeHeapMb}`,
+    UV_THREADPOOL_SIZE: "2",
+    NODE_OPTIONS: `--max-old-space-size=${probeHeapMb} --v8-pool-size=2`,
   };
 
   const child = spawn(
