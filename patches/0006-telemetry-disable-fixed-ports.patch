@@ -1,0 +1,25 @@
+# Allow disabling fixed-port gRPC (4317) and MQTT (1883) ingest listeners
+
+diff --git a/packages/App/FeatureSet/Telemetry/Index.ts b/packages/App/FeatureSet/Telemetry/Index.ts
+index 78b55cb8..9399f8bb 100644
+--- a/packages/App/FeatureSet/Telemetry/Index.ts
++++ b/packages/App/FeatureSet/Telemetry/Index.ts
+@@ -228,11 +228,15 @@ const TelemetryFeatureSet: FeatureSet = {
+         );
+       }
+ 
+-      // Start gRPC OTLP server on port 4317
+-      startGrpcServer();
++      // Start gRPC OTLP server on port 4317 (disabled when DISABLE_GRPC_SERVER=true)
++      if (process.env["DISABLE_GRPC_SERVER"] !== "true") {
++        startGrpcServer();
++      }
+ 
+       // Start MQTT ingest listeners (TCP 1883 + WebSocket /mqtt)
+-      await startMqttServer();
++      if (process.env["MQTT_INGEST_ENABLED"] !== "false") {
++        await startMqttServer();
++      }
+     } catch (err) {
+       logger.error("Telemetry FeatureSet Init Failed:", {
+         service: "telemetry",

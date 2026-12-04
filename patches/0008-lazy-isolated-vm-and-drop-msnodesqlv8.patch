@@ -1,0 +1,70 @@
+# Lazy-load isolated-vm and remove optional native msnodesqlv8 dependency
+
+diff --git a/packages/Common/package.json b/packages/Common/package.json
+index 2e2bf343..22206704 100644
+--- a/packages/Common/package.json
++++ b/packages/Common/package.json
+@@ -124,7 +124,6 @@
+     "i18next": "^27.2.10",
+     "ical.js": "^2.2.1",
+     "ioredis": "^5.3.2",
+-    "isolated-vm": "^7.0.0",
+     "js-yaml": "^4.3.2",
+     "json2csv": "^5.0.7",
+     "json5": "^2.2.3",
+diff --git a/packages/Common/Server/Utils/VM/VMRunner.ts b/packages/Common/Server/Utils/VM/VMRunner.ts
+index f17467f0..84f89a79 100644
+--- a/packages/Common/Server/Utils/VM/VMRunner.ts
++++ b/packages/Common/Server/Utils/VM/VMRunner.ts
+@@ -2,8 +2,17 @@ import CapturedMetric from "../../../Types/Monitor/CustomCodeMonitor/CapturedMet
+ import ReturnResult from "../../../Types/IsolatedVM/ReturnResult";
+ import { JSONObject } from "../../../Types/JSON";
+ import crypto from "crypto";
+-import ivm from "isolated-vm";
+ import CaptureSpan from "../Telemetry/CaptureSpan";
++
++// Lazy-loaded so core monitoring and API processes run without requiring the native isolated-vm C++ addon.
++let cachedIvm: any = null;
++function getIvm(): any {
++  if (!cachedIvm) {
++    // eslint-disable-next-line @typescript-eslint/no-require-imports
++    cachedIvm = require("isolated-vm");
++  }
++  return cachedIvm;
++}
+ import VMHttpBridge, {
+   MAX_HTTP_CONFIG_BYTES,
+   MAX_HTTP_REQUEST_BYTES,
+@@ -209,11 +218,12 @@ export default class VMRunner {
+       return new Error(message);
+     };
+ 
+-    const isolate: ivm.Isolate = new ivm.Isolate({ memoryLimit: 128 });
++    const ivm: any = getIvm();
++    const isolate: any = new ivm.Isolate({ memoryLimit: 128 });
+ 
+     try {
+-      const context: ivm.Context = await isolate.createContext();
+-      const jail: ivm.Reference<Record<string, unknown>> = context.global;
++      const context: any = await isolate.createContext();
++      const jail: any = context.global;
+ 
+       // Set up global object
+       await jail.set("global", jail.derefInto());
+diff --git a/packages/Probe/package.json b/packages/Probe/package.json
+index 84cd3101..c9c6a3be 100644
+--- a/packages/Probe/package.json
++++ b/packages/Probe/package.json
+@@ -49,12 +49,6 @@
+     "ts-node": "^10.9.2",
+     "typescript": "^5.9.3"
+   },
+-  "optionalDependencies": {
+-    "msnodesqlv8": "^5.2.2"
+-  },
+-  "allowScripts": {
+-    "msnodesqlv8@5.2.2": true
+-  },
+   "overrides": {
+     "@istanbuljs/load-nyc-config": {
+       "js-yaml": "^4.3.2"

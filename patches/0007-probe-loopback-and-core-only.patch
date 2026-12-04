@@ -1,0 +1,359 @@
+# Allow loopback HTTP monitoring and single-machine core-only probe scheduling
+
+diff --git a/packages/Common/Server/Utils/DataSource/EgressGuard.ts b/packages/Common/Server/Utils/DataSource/EgressGuard.ts
+index bfd3f180..fb8fa783 100644
+--- a/packages/Common/Server/Utils/DataSource/EgressGuard.ts
++++ b/packages/Common/Server/Utils/DataSource/EgressGuard.ts
+@@ -565,7 +565,13 @@ export default class DataSourceEgressGuard {
+       return { blocked: true, reason: "broadcast address" };
+     }
+ 
++    const allowLoopback: boolean =
++      process.env["PROBE_ALLOW_LOOPBACK_MONITORS"] === "true";
++
+     for (const range of this.buildRanges(ALWAYS_BLOCKED_IPV4_RANGE_SPECS)) {
++      if (allowLoopback && range.reason === "loopback address") {
++        continue;
++      }
+       if (this.isInRange(ipAsInt, range)) {
+         return { blocked: true, reason: range.reason };
+       }
+@@ -688,7 +694,10 @@ export default class DataSourceEgressGuard {
+     if (allZero) {
+       return { blocked: true, reason: "unspecified address" };
+     }
+-    if (expanded === "0000:".repeat(7) + "0001") {
++    if (
++      expanded === "0000:".repeat(7) + "0001" &&
++      process.env["PROBE_ALLOW_LOOPBACK_MONITORS"] !== "true"
++    ) {
+       return { blocked: true, reason: "loopback address" };
+     }
+ 
+diff --git a/packages/Probe/Index.ts b/packages/Probe/Index.ts
+index 4793d30d..5e4a815a 100644
+--- a/packages/Probe/Index.ts
++++ b/packages/Probe/Index.ts
+@@ -177,82 +177,85 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
+       AliveJob();
+       FetchMonitorList();
+       FetchMonitorTestList();
+-      FetchDiscoveryScans();
+-      // Device-owned polling: walk this probe's assigned NetworkDevices.
+-      FetchNetworkDeviceList();
+-      // On-demand ping / traceroute the dashboard asked this probe to run.
+-      FetchNetworkDeviceDiagnostics();
+ 
+-      /*
+-       * Packet captures: what this probe can capture on, reported whether
+-       * or not captures are on, and - only when PROBE_PACKET_CAPTURE_ENABLED
+-       * is true - the captures the dashboard asks for.
+-       */
+-      ReportPacketCaptureCapability();
+-      FetchPacketCaptures();
+-
+-      /*
+-       * vCenters this probe collects with the read-only account saved in
+-       * OneUptime - VMware monitoring without an agent - and the connection
+-       * tests people start from the dashboard.
+-       */
+-      FetchVMwareWork();
+-
+-      // Storage arrays read from their management server (#11004).
+-      FetchStorageArrayWork();
+-
+-      /*
+-       * XCP-ng pools this probe reads with the secrets saved in OneUptime -
+-       * through a Xen Orchestra, or a pool's own XAPI - with no agent to
+-       * run, and the connection tests people start from the dashboard.
+-       */
+-      FetchXcpNgWork();
+-
+-      /*
+-       * OpenStack clouds this probe collects with the credential saved in OneUptime:
+-       * OpenStack monitoring without an agent, and its connection tests.
+-       */
+-      FetchOpenStackWork();
+-
+-      /*
+-       * What a user would meet at those clouds, from outside: the API checks, and for a cloud that
+-       * opted in, a server made, waited for and deleted in a project of its own.
+-       */
+-      FetchOpenStackChecks();
+-
+-      /*
+-       * Databases Data Security scans from inside this network, each with
+-       * the connection string in the environment variable its store names.
+-       */
+-      ScanDataSecurityDatabases();
+-
+-      /*
+-       * The table health of databases Data Observability collects from
+-       * inside this network: catalogs only, with the same variables.
+-       */
+-      CollectDataObservabilityTableHealth();
+-
+-      // Optional SNMP trap receiver (PROBE_SNMP_TRAP_RECEIVER_ENABLED).
+-      SnmpTrapReceiver.start();
+-
+-      /*
+-       * Every thirty seconds: the receiver reported to OneUptime - on or
+-       * off, its SNMPv3 engine ID and the SNMPv3 traps it refused - and the
+-       * SNMPv3 users of this probe's devices handed back to it.
+-       */
+-      SyncSnmpTrapReceiver();
+-
+-      /*
+-       * Syslog receiver: UDP and TCP 5140. On unless
+-       * PROBE_SYSLOG_RECEIVER_ENABLED=false.
+-       */
+-      SyslogReceiver.start();
+-
+-      /*
+-       * Flow collector: NetFlow v5/v9, IPFIX and sFlow on UDP 2055, 4739
+-       * and 6343. On unless PROBE_NETFLOW_RECEIVER_ENABLED=false.
+-       */
+-      NetFlowReceiver.start();
++      if (process.env["PROBE_CORE_MONITORS_ONLY"] !== "true") {
++        FetchDiscoveryScans();
++        // Device-owned polling: walk this probe's assigned NetworkDevices.
++        FetchNetworkDeviceList();
++        // On-demand ping / traceroute the dashboard asked this probe to run.
++        FetchNetworkDeviceDiagnostics();
++
++        /*
++         * Packet captures: what this probe can capture on, reported whether
++         * or not captures are on, and - only when PROBE_PACKET_CAPTURE_ENABLED
++         * is true - the captures the dashboard asks for.
++         */
++        ReportPacketCaptureCapability();
++        FetchPacketCaptures();
++
++        /*
++         * vCenters this probe collects with the read-only account saved in
++         * OneUptime - VMware monitoring without an agent - and the connection
++         * tests people start from the dashboard.
++         */
++        FetchVMwareWork();
++
++        // Storage arrays read from their management server (#11004).
++        FetchStorageArrayWork();
++
++        /*
++         * XCP-ng pools this probe reads with the secrets saved in OneUptime -
++         * through a Xen Orchestra, or a pool's own XAPI - with no agent to
++         * run, and the connection tests people start from the dashboard.
++         */
++        FetchXcpNgWork();
++
++        /*
++         * OpenStack clouds this probe collects with the credential saved in OneUptime:
++         * OpenStack monitoring without an agent, and its connection tests.
++         */
++        FetchOpenStackWork();
++
++        /*
++         * What a user would meet at those clouds, from outside: the API checks, and for a cloud that
++         * opted in, a server made, waited for and deleted in a project of its own.
++         */
++        FetchOpenStackChecks();
++
++        /*
++         * Databases Data Security scans from inside this network, each with
++         * the connection string in the environment variable its store names.
++         */
++        ScanDataSecurityDatabases();
++
++        /*
++         * The table health of databases Data Observability collects from
++         * inside this network: catalogs only, with the same variables.
++         */
++        CollectDataObservabilityTableHealth();
++
++        // Optional SNMP trap receiver (PROBE_SNMP_TRAP_RECEIVER_ENABLED).
++        SnmpTrapReceiver.start();
++
++        /*
++         * Every thirty seconds: the receiver reported to OneUptime - on or
++         * off, its SNMPv3 engine ID and the SNMPv3 traps it refused - and the
++         * SNMPv3 users of this probe's devices handed back to it.
++         */
++        SyncSnmpTrapReceiver();
++
++        /*
++         * Syslog receiver: UDP and TCP 5140. On unless
++         * PROBE_SYSLOG_RECEIVER_ENABLED=false.
++         */
++        SyslogReceiver.start();
++
++        /*
++         * Flow collector: NetFlow v5/v9, IPFIX and sFlow on UDP 2055, 4739
++         * and 6343. On unless PROBE_NETFLOW_RECEIVER_ENABLED=false.
++         */
++        NetFlowReceiver.start();
++      }
+ 
+       await Register.reportIfOffline();
+     } catch (err) {
+diff --git a/packages/Probe/Jobs/Monitor/FetchList.ts b/packages/Probe/Jobs/Monitor/FetchList.ts
+index 5be314e7..49b0b5e0 100644
+--- a/packages/Probe/Jobs/Monitor/FetchList.ts
++++ b/packages/Probe/Jobs/Monitor/FetchList.ts
+@@ -291,60 +291,74 @@ export async function probeMonitorWithDeadline(
+ }
+ 
+ const InitJob: VoidFunction = (): void => {
++  const triggerWorkers: () => Promise<void> = async (): Promise<void> => {
++    try {
++      let workers: number = 0;
++
++      while (workers < PROBE_MONITORING_WORKERS) {
++        workers++;
++
++        const currentWorker: number = workers;
++
++        if (workerRunsInProgress.has(currentWorker)) {
++          logger.debug(
++            `Worker ${currentWorker} is still fetching from a previous tick. Skipping this tick for it.`,
++          );
++          continue;
++        }
++
++        workerRunsInProgress.add(currentWorker);
++
++        logger.debug(`Starting worker ${currentWorker}`);
++
++        try {
++          new FetchListAndProbe("Worker " + currentWorker, currentWorker)
++            .run()
++            .catch((err: unknown) => {
++              logger.error(`Worker ${currentWorker} failed: `);
++              logger.error(err);
++            })
++            .finally(() => {
++              // Free the slot for the next tick — failures included.
++              workerRunsInProgress.delete(currentWorker);
++            });
++        } catch (err) {
++          /*
++           * Nothing above is expected to throw synchronously, but a slot
++           * marked busy for a worker that never actually started would be
++           * lost for the lifetime of the process — exactly the leak this
++           * guard exists to prevent.
++           */
++          workerRunsInProgress.delete(currentWorker);
++          logger.error(`Worker ${currentWorker} failed to start: `);
++          logger.error(err);
++        }
++      }
++    } catch (err) {
++      logger.error("Starting workers failed");
++      logger.error(err);
++    }
++  };
++
++  if (process.env["PROBE_CORE_MONITORS_ONLY"] === "true") {
++    // In single-machine desktop mode, use a drift-resistant interval instead of
++    // node-cron's minute tick (which skips ticks on VM/host timer jitter) and
++    // avoid the 45s fleet stagger so due monitors are always checked promptly.
++    void triggerWorkers();
++    const pollTimer: ReturnType<typeof setInterval> = setInterval(() => {
++      void triggerWorkers();
++    }, 15 * 1000);
++    pollTimer.unref?.();
++    return;
++  }
++
+   BasicCron({
+     jobName: "Probe:MonitorFetchList",
+     options: {
+       schedule: EVERY_MINUTE,
+       runOnStartup: true,
+     },
+-    runFunction: async () => {
+-      try {
+-        let workers: number = 0;
+-
+-        while (workers < PROBE_MONITORING_WORKERS) {
+-          workers++;
+-
+-          const currentWorker: number = workers;
+-
+-          if (workerRunsInProgress.has(currentWorker)) {
+-            logger.debug(
+-              `Worker ${currentWorker} is still fetching from a previous tick. Skipping this tick for it.`,
+-            );
+-            continue;
+-          }
+-
+-          workerRunsInProgress.add(currentWorker);
+-
+-          logger.debug(`Starting worker ${currentWorker}`);
+-
+-          try {
+-            new FetchListAndProbe("Worker " + currentWorker, currentWorker)
+-              .run()
+-              .catch((err: unknown) => {
+-                logger.error(`Worker ${currentWorker} failed: `);
+-                logger.error(err);
+-              })
+-              .finally(() => {
+-                // Free the slot for the next tick — failures included.
+-                workerRunsInProgress.delete(currentWorker);
+-              });
+-          } catch (err) {
+-            /*
+-             * Nothing above is expected to throw synchronously, but a slot
+-             * marked busy for a worker that never actually started would be
+-             * lost for the lifetime of the process — exactly the leak this
+-             * guard exists to prevent.
+-             */
+-            workerRunsInProgress.delete(currentWorker);
+-            logger.error(`Worker ${currentWorker} failed to start: `);
+-            logger.error(err);
+-          }
+-        }
+-      } catch (err) {
+-        logger.error("Starting workers failed");
+-        logger.error(err);
+-      }
+-    },
++    runFunction: triggerWorkers,
+   });
+ };
+ 
+@@ -385,17 +399,25 @@ export class FetchListAndProbe {
+      * moment every minute, which put a one-minute monitor's checks 15 to 105
+      * seconds apart.
+      */
+-    const offsetMs: number = getWorkerFetchOffsetMs(this.workerNumber);
++    const offsetMs: number =
++      process.env["PROBE_CORE_MONITORS_ONLY"] === "true"
++        ? 0
++        : getWorkerFetchOffsetMs(this.workerNumber);
+     const tickMs: number = Date.now();
+     const minuteStartMs: number = Math.floor(tickMs / 60000) * 60000;
+-    const waitMs: number = ProbeFetchMoments.getWaitMs({
+-      offsetMs: offsetMs,
+-      nowMs: tickMs,
+-    });
+-    logger.debug(
+-      `${this.workerName} waits ${waitMs} ms for its moment of the minute.`,
+-    );
+-    await Sleep.sleep(waitMs);
++    const waitMs: number =
++      process.env["PROBE_CORE_MONITORS_ONLY"] === "true"
++        ? 0
++        : ProbeFetchMoments.getWaitMs({
++            offsetMs: offsetMs,
++            nowMs: tickMs,
++          });
++    if (waitMs > 0) {
++      logger.debug(
++        `${this.workerName} waits ${waitMs} ms for its moment of the minute.`,
++      );
++      await Sleep.sleep(waitMs);
++    }
+ 
+     const askedAt: number = Date.now();
+     let handedOut: number = 0;

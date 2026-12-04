@@ -14,21 +14,20 @@
 
 ## 改了什么
 
-因上游仓库庞大且赛题要求仅迁核心服务、不含 `ee/`，本仓库在 `oneuptime/` 下仅迁入核心包 `packages/Common`、`packages/App`（仅保留 `Identity`、`BaseAPI`、`Frontend`、`Workers`、`Telemetry/ProbeIngest`、`Notification` 与 `Accounts`/`Dashboard`/`StatusPage` 三个前端，裁剪其余 10 个非核心 FeatureSet、`Tests/`、`Docs/` 及除 `en.json`/`zh-CN.json` 外的其余 17 份大体积翻译包）和 `packages/Probe`，并做了以下最小化适配改动（完整逐行差异见 [patches/oneuptime-core-modifications.diff](./patches/oneuptime-core-modifications.diff)）：
+上游原项目通过 git submodule 固定在 `upstream/`（commit `76065e488b1842ef3f67429744d0f902d553db95`），主仓库不直接修改上游源码树。因上游仓库庞大且赛题要求仅迁核心服务、不含 `ee/`，构建脚本 `scripts/build-all.mjs` 在构建阶段仅从 `upstream/` 暂存核心包 `packages/Common`、`packages/App`（仅保留 `Identity`、`BaseAPI`、`Frontend`、`Workers`、`Telemetry/ProbeIngest`、`Notification` 与 `Accounts`/`Dashboard`/`StatusPage` 三个前端，自动排除 `ee/`、其余非核心 FeatureSet、`Tests/`、`Docs/` 及除 `en.json`/`zh-CN.json` 外的其余 17 份大体积翻译包）和 `packages/Probe`，并按序自动应用 `patches/` 中的 8 个单一职责补丁：
 
-1. **`oneuptime/packages/App/Index.ts`**：移除已裁剪的非核心 FeatureSet（`Docs`、`APIReference`、`Install`、`MCP`、`Workflow`、`Runbook`）的静态导入与挂载分支，仅启用核心功能集并以 Community Edition（无 `ee/`）启动。
-2. **`oneuptime/packages/App/FeatureSet/Frontend/Index.ts`、`Common/Server/API/StatusPageAPI.ts`、`Common/Server/API/UserAPI.ts`、`Common/Server/API/UserOnCallLogTimelineAPI.ts`、`Common/Server/Utils/StartServer.ts`**：将原 Docker 容器硬编码路径 `/usr/src/app/...` 与 `/usr/src/Common/...` 改为基于 `__dirname` / `process.cwd()` 的相对路径，使应用可在任意 ACDE 安装目录运行。
-3. **`oneuptime/packages/Common/Server/Utils/Express.ts`**：支持通过 `BIND_HOST=127.0.0.1` 显式绑定回环地址，确保 `App` 与 `Probe` 绝不监听 `0.0.0.0`。
-4. **`oneuptime/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts` 与 `PostgresAdminConnection.ts`**：支持通过 `DATABASE_UNIX_SOCKET_DIR` 连接 PostgreSQL 的 AF_UNIX 套接字目录（绕过 `Hostname` 校验，让 `pg` / TypeORM 走纯 Unix Socket）。
-5. **`oneuptime/packages/Common/Server/Infrastructure/Redis.ts`**：支持通过 `REDIS_UNIX_SOCKET` 将 `ioredis` 与 BullMQ 队列连接切换为 `path` 模式的纯 AF_UNIX 套接字连接。
-6. **`oneuptime/packages/Common/Server/Utils/DataSource/EgressGuard.ts`**：新增 `PROBE_ALLOW_LOOPBACK_MONITORS=true` 开关，允许随包内置的 `Local Probe` 探测本机测试接口（`127.0.0.1` / `localhost` / `::1`）。
-7. **`oneuptime/packages/App/FeatureSet/Telemetry/Index.ts`**：支持 `DISABLE_GRPC_SERVER=true` 与 `MQTT_INGEST_ENABLED=false`，避免启动时占用固定端口 `4317`/`1883`。
-8. **`oneuptime/packages/Probe/Index.ts`**：新增 `PROBE_CORE_MONITORS_ONLY=true` 开关，单机模式下仅运行核心监控与探针心跳任务（`AliveJob`、`FetchMonitorList`、`FetchMonitorTestList`），跳过 VMware/OpenStack/XCP-ng/StorageArray/NetworkDevice/PacketCapture/SNMP 等非核心重型轮询，避免后台 cron 争用事件循环。
-9. **`oneuptime/packages/Common/Server/Utils/VM/VMRunner.ts`、`Common/package.json`、`Probe/package.json`**：将 `isolated-vm` 改为按需懒加载并移除原生可选依赖 `msnodesqlv8`，避免构建阶段 C++ V8 ABI 编译失败。
-10. **ACDE 适配层与构建打包**：
+1. **移除已裁剪的非核心 FeatureSet 导入与挂载**（对应 [patches/0001-prune-non-core-featuresets.patch](./patches/0001-prune-non-core-featuresets.patch)）：在 `packages/App/Index.ts` 中移除 `Docs`、`APIReference`、`Install`、`MCP`、`Workflow`、`Runbook` 的静态导入与初始化分支，仅启用核心功能集并以 Community Edition（无 `ee/`）启动。
+2. **Docker 硬编码路径改为运行时相对路径**（对应 [patches/0002-relative-runtime-paths.patch](./patches/0002-relative-runtime-paths.patch)）：修改 `packages/App/FeatureSet/Frontend/Index.ts`、`packages/Common/Server/API/StatusPageAPI.ts`、`UserAPI.ts`、`UserOnCallLogTimelineAPI.ts` 与 `packages/Common/Server/Utils/StartServer.ts`，将 `/usr/src/app/...` 与 `/usr/src/Common/...` 改为基于 `__dirname` / `process.cwd()` 的相对路径，并对已裁剪的 `Admin`/`PublicDashboard` 前端按存在性条件挂载。
+3. **Express 显式绑定回环地址**（对应 [patches/0003-express-bind-host.patch](./patches/0003-express-bind-host.patch)）：在 `packages/Common/Server/Utils/Express.ts` 中支持 `BIND_HOST=127.0.0.1`，确保 `App` 与 `Probe` 绝不监听 `0.0.0.0`。
+4. **PostgreSQL 支持 AF_UNIX 套接字连接**（对应 [patches/0004-postgres-unix-socket.patch](./patches/0004-postgres-unix-socket.patch)）：在 `packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts` 与 `PostgresAdminConnection.ts` 中支持 `DATABASE_UNIX_SOCKET_DIR`，让 `pg` / TypeORM 直接走 Unix Socket，零 TCP 端口。
+5. **Redis 与 BullMQ 支持 AF_UNIX 套接字连接**（对应 [patches/0005-redis-unix-socket.patch](./patches/0005-redis-unix-socket.patch)）：在 `packages/Common/Server/Infrastructure/Redis.ts` 中支持 `REDIS_UNIX_SOCKET`，切换为 `path` 模式的纯 AF_UNIX 连接。
+6. **允许关闭 Telemetry 固定端口监听**（对应 [patches/0006-telemetry-disable-fixed-ports.patch](./patches/0006-telemetry-disable-fixed-ports.patch)）：在 `packages/App/FeatureSet/Telemetry/Index.ts` 中支持 `DISABLE_GRPC_SERVER=true` 与 `MQTT_INGEST_ENABLED=false`，避免启动时占用固定端口 `4317`/`1883`。
+7. **探针允许本机回环探测与单机核心轮询模式**（对应 [patches/0007-probe-loopback-and-core-only.patch](./patches/0007-probe-loopback-and-core-only.patch)）：在 `packages/Common/Server/Utils/DataSource/EgressGuard.ts` 新增 `PROBE_ALLOW_LOOPBACK_MONITORS=true` 允许内置 `Local Probe` 探测本机测试接口；在 `packages/Probe/Index.ts` 与 `Jobs/Monitor/FetchList.ts` 新增 `PROBE_CORE_MONITORS_ONLY=true`，仅运行核心监控与心跳任务并采用防漂移 15s 轮询，跳过 VMware/OpenStack/XCP-ng/SNMP/Syslog/NetFlow 等非核心重型采集。
+8. **懒加载 `isolated-vm` 并移除可选原生依赖 `msnodesqlv8`**（对应 [patches/0008-lazy-isolated-vm-and-drop-msnodesqlv8.patch](./patches/0008-lazy-isolated-vm-and-drop-msnodesqlv8.patch)）：修改 `packages/Common/Server/Utils/VM/VMRunner.ts`、`packages/Common/package.json` 与 `packages/Probe/package.json`，避免构建阶段原生 C++ V8 ABI 编译失败。
+9. **ACDE 适配层与构建打包**：
    - `server.ts` + `adapter/`（`types.ts`、`process-utils.ts`、`services.ts`、`proxy.ts`、`api-handlers.ts`）：统一编排入口（固定适配 `acdev 1.2.3`，配置 `backend.lifetime: "app"` 保证页间跳转与刷新期间后台服务持续运行不重启；由 `acde-listen.js` 将 `listen(3000)` 映射至 `$ACDE_APP_SOCKETS/3000.sock`），首次启动纯 `tar -xzf` 离线解压随包服务至 `$ACDE_APP_DATA/runtime/<buildId>/`（零 `xz` 运行时依赖）、随机密钥持久化（`$ACDE_APP_DATA/secrets.json`）、统一拉起全部服务、Nginx 等价路由重写（`/identity`、`/status-page-api/` 等）与 WebSocket（`/realtime`）反向代理，退出时先停应用再对 PostgreSQL 发送 `SIGINT`（Fast Shutdown）实现毫秒级无残留优雅关闭。
    - `adapter/desktop-bar.ts` 与 `public/acde-actions-bridge.js`：为无地址栏的 ACDE 窗口注入语义化顶栏导航条（`Back`、`Dashboard`、`Open Link` 分享链接入口）、同源 `_blank` 链接窗口内打开、4 个内置新功能面板，以及随 `.acde/web/acde-actions-bridge.js` 静态分发的 `acde:actions` 总管调用桥接模块（在 `<head>` 中优先加载以保证冷启动与页间跳转后即时响应）。
-   - `scripts/prepare-binaries.mjs` 与 `scripts/build-all.mjs`：在 `bun install --frozen-lockfile` 的 `postinstall` 阶段构建精简版 OneUptime 前后端，将所有随包数据库与运行时统一打包为 `.tar.gz`（经 `backend.files: ["runtime-bundle/_oneuptime_bundle"]` 打入 `.acde/backend/`），并将 `Accounts`/`Dashboard`/`StatusPage` 的 ES 模块构建产物同步至 `public/{accounts,dashboard,status-page}/dist/`（经 `acdev build` 打入 `.acde/web/` 满足 Dopame OS `libacde` 对 `<script type="module">` 本地静态文件的加载约束）。
+   - `scripts/prepare-binaries.mjs` 与 `scripts/build-all.mjs`：在 `bun install --frozen-lockfile` 的 `postinstall` 阶段自动从 `upstream/` 暂存核心包、按序应用 `patches/*.patch` 并构建精简版 OneUptime 前后端（若克隆时未带 `--recursive` 会自动浅拉取 `upstream/`），将所有随包数据库与运行时统一打包为 `.tar.gz`（经 `backend.files: ["runtime-bundle/_oneuptime_bundle"]` 打入 `.acde/backend/`），并将 `Accounts`/`Dashboard`/`StatusPage` 的 ES 模块构建产物同步至 `public/{accounts,dashboard,status-page}/dist/`（经 `acdev build` 打入 `.acde/web/` 满足 Dopame OS `libacde` 对 `<script type="module">` 本地静态文件的加载约束）。
 
 ---
 
@@ -64,10 +63,10 @@
 ### 2. 构建与打包
 
 ```bash
-git clone https://github.com/0x00-Migration/app-oneuptime-liugu2023.git
+git clone --recursive https://github.com/0x00-Migration/app-oneuptime-liugu2023.git
 cd app-oneuptime-liugu2023
 
-# 自动下载/编译随包数据库与运行时，构建 Accounts / Dashboard / StatusPage 前端并预编译服务端
+# 自动从 upstream/ 暂存核心包并打入 patches/*.patch，下载/编译随包数据库与运行时，构建前后端
 bun install --frozen-lockfile
 
 # 检查配置与能力声明

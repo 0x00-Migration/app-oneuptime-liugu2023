@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,10 +9,24 @@ import { prepareAllBinaries, sha256File } from "./prepare-binaries.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
-const ONEUPTIME_SRC = path.join(PROJECT_ROOT, "oneuptime");
+const UPSTREAM_DIR = path.join(PROJECT_ROOT, "upstream");
+const PATCHES_DIR = path.join(PROJECT_ROOT, "patches");
 const CACHE_DIR = path.join(PROJECT_ROOT, ".cache");
 const BUNDLE_DIR = path.join(PROJECT_ROOT, "runtime-bundle", "_oneuptime_bundle");
 const ARCHIVES_DIR = path.join(BUNDLE_DIR, "archives");
+
+const CORE_FEATURE_SETS = new Set([
+  "Accounts",
+  "BaseAPI",
+  "Dashboard",
+  "Frontend",
+  "Identity",
+  "Notification",
+  "StatusPage",
+  "Telemetry",
+  "Workers",
+]);
+const KEPT_LOCALE_FILES = new Set(["en.json", "zh-CN.json"]);
 
 function run(cmd, args, opts = {}) {
   return new Promise((resolve, reject) => {
@@ -31,26 +45,147 @@ function run(cmd, args, opts = {}) {
   });
 }
 
-function hashDirectory(rootDir) {
+async function ensureUpstreamPresent() {
+  const sentinel = path.join(UPSTREAM_DIR, "packages", "App", "Index.ts");
+  if (fs.existsSync(sentinel)) {
+    return;
+  }
+  console.log("[build] upstream/ submodule not populated; initializing shallow checkout...");
+  try {
+    await run("git", ["submodule", "update", "--init", "--depth", "1", "upstream"], {
+      cwd: PROJECT_ROOT,
+    });
+  } catch {
+    await run("git", ["submodule", "update", "--init", "upstream"], {
+      cwd: PROJECT_ROOT,
+    });
+  }
+  if (!fs.existsSync(sentinel)) {
+    throw new Error(
+      "upstream/ submodule is missing required OneUptime sources after initialization.",
+    );
+  }
+}
+
+function getPatchFiles() {
+  if (!fs.existsSync(PATCHES_DIR)) return [];
+  return fs
+    .readdirSync(PATCHES_DIR)
+    .filter((f) => f.endsWith(".patch"))
+    .sort()
+    .map((f) => path.join(PATCHES_DIR, f));
+}
+
+function computeSourceHash() {
   const hash = crypto.createHash("sha256");
-  const walk = (dir, rel = "") => {
-    const entries = fs
-      .readdirSync(dir, { withFileTypes: true })
-      .sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      if (entry.name === "node_modules" || entry.name === ".git") continue;
-      const full = path.join(dir, entry.name);
-      const r = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        walk(full, r);
-      } else if (entry.isFile()) {
-        const st = fs.statSync(full);
-        hash.update(`${r}:${st.size}:${Math.floor(st.mtimeMs)}\n`);
-      }
-    }
-  };
-  walk(rootDir);
+  const head = spawnSync("git", ["-C", UPSTREAM_DIR, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  });
+  if (head.status === 0 && head.stdout.trim()) {
+    hash.update(`upstream:${head.stdout.trim()}\n`);
+  } else {
+    const verPath = path.join(UPSTREAM_DIR, "VERSION");
+    const ver = fs.existsSync(verPath) ? fs.readFileSync(verPath, "utf8").trim() : "unknown";
+    hash.update(`upstream-ver:${ver}\n`);
+  }
+  for (const patchFile of getPatchFiles()) {
+    hash.update(`patch:${path.basename(patchFile)}\n`);
+    hash.update(fs.readFileSync(patchFile));
+    hash.update("\n");
+  }
   return hash.digest("hex").slice(0, 16);
+}
+
+function shouldCopyUpstreamRelPath(rel) {
+  if (!rel) return true;
+  const parts = rel.split("/");
+  const base = parts[parts.length - 1];
+
+  // Never include git metadata, node_modules, lockfiles, Docker templates, Tests, or ee/
+  if (
+    parts.includes(".git") ||
+    parts.includes("node_modules") ||
+    parts[0] === "ee" ||
+    base === "package-lock.json" ||
+    base === "Dockerfile.tpl" ||
+    /^tsconfig\.tests.*\.json$/.test(base)
+  ) {
+    return false;
+  }
+
+  // Prune per-package Tests and non-runtime directories
+  if (
+    rel === "packages/Common/Tests" ||
+    rel.startsWith("packages/Common/Tests/") ||
+    rel === "packages/Common/Scripts/NpmPackage" ||
+    rel.startsWith("packages/Common/Scripts/NpmPackage/") ||
+    rel === "packages/App/Tests" ||
+    rel.startsWith("packages/App/Tests/") ||
+    rel === "packages/Probe/Tests" ||
+    rel.startsWith("packages/Probe/Tests/") ||
+    rel === "packages/Probe/Install" ||
+    rel.startsWith("packages/Probe/Install/")
+  ) {
+    return false;
+  }
+
+  // Keep only core FeatureSets under packages/App/FeatureSet (+ BrowserRecorder/Manifest.ts)
+  if (parts[0] === "packages" && parts[1] === "App" && parts[2] === "FeatureSet" && parts.length >= 4) {
+    const fsName = parts[3];
+    if (fsName === "BrowserRecorder") {
+      return parts.length === 4 || rel === "packages/App/FeatureSet/BrowserRecorder/Manifest.ts";
+    }
+    if (!CORE_FEATURE_SETS.has(fsName)) {
+      return false;
+    }
+    // Keep only en.json and zh-CN.json under Dashboard locales to save space
+    if (
+      fsName === "Dashboard" &&
+      base.endsWith(".json") &&
+      (rel.startsWith("packages/App/FeatureSet/Dashboard/src/Locales/") ||
+        rel.startsWith("packages/App/FeatureSet/Dashboard/i18n/Progress/"))
+    ) {
+      return KEPT_LOCALE_FILES.has(base);
+    }
+  }
+
+  return true;
+}
+
+function stagePrunedUpstream(stage) {
+  const corePackages = ["packages/Common", "packages/App", "packages/Probe"];
+  for (const pkgRel of corePackages) {
+    const srcDir = path.join(UPSTREAM_DIR, pkgRel);
+    const dstDir = path.join(stage, pkgRel);
+    fs.mkdirSync(path.dirname(dstDir), { recursive: true });
+    fs.cpSync(srcDir, dstDir, {
+      recursive: true,
+      filter: (src) => {
+        const rel = path.relative(UPSTREAM_DIR, src).split(path.sep).join("/");
+        return shouldCopyUpstreamRelPath(rel);
+      },
+    });
+  }
+  if (fs.existsSync(path.join(stage, "ee"))) {
+    throw new Error("Enterprise directory ee/ must not be staged.");
+  }
+}
+
+async function applyPatches(stage) {
+  const patches = getPatchFiles();
+  if (patches.length === 0) {
+    throw new Error(`No patch files found in ${PATCHES_DIR}`);
+  }
+  const hasGit = spawnSync("git", ["--version"], { stdio: "ignore" }).status === 0;
+  for (const patchFile of patches) {
+    const name = path.basename(patchFile);
+    console.log(`[build] applying patch ${name}...`);
+    if (hasGit) {
+      await run("git", ["apply", "--whitespace=nowarn", patchFile], { cwd: stage });
+    } else {
+      await run("patch", ["-p1", "-i", patchFile], { cwd: stage });
+    }
+  }
 }
 
 function ensureCommonSymlink(pkgDir, commonDir) {
@@ -84,7 +219,8 @@ async function extractBundledNode(nodeArchive) {
 }
 
 async function buildOneUptimeRuntime(nodeBin) {
-  const srcHash = hashDirectory(ONEUPTIME_SRC);
+  await ensureUpstreamPresent();
+  const srcHash = computeSourceHash();
   const cachedArchive = path.join(
     CACHE_DIR,
     `oneuptime-runtime-${srcHash}.tar.gz`,
@@ -102,8 +238,9 @@ async function buildOneUptimeRuntime(nodeBin) {
   fs.mkdirSync(stage, { recursive: true });
 
   try {
-    console.log("[build] copying pruned OneUptime sources into build stage...");
-    fs.cpSync(ONEUPTIME_SRC, stage, { recursive: true });
+    console.log("[build] staging pruned core OneUptime packages from upstream/ (excluding ee/)...");
+    stagePrunedUpstream(stage);
+    await applyPatches(stage);
 
   const commonDir = path.join(stage, "packages", "Common");
   const appDir = path.join(stage, "packages", "App");
@@ -352,6 +489,21 @@ async function syncFrontendModulesToPublic(oneuptimeArchive) {
 }
 
 async function main() {
+  if (process.argv.includes("--verify-stage")) {
+    await ensureUpstreamPresent();
+    const stage = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-stage-verify-"));
+    try {
+      stagePrunedUpstream(stage);
+      await applyPatches(stage);
+      console.log(
+        `[build] verify-stage OK (sourceHash=${computeSourceHash()}, stage=${stage})`,
+      );
+    } finally {
+      removeIfExists(stage);
+    }
+    return;
+  }
+
   if (process.env.SKIP_ONEUPTIME_BUILD === "1") {
     console.log("[build] SKIP_ONEUPTIME_BUILD=1, skipping.");
     return;

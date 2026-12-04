@@ -1,0 +1,45 @@
+# Support PostgreSQL AF_UNIX connections via DATABASE_UNIX_SOCKET_DIR
+
+diff --git a/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts b/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts
+index 604ea371..4c14b456 100644
+--- a/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts
++++ b/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts
+@@ -184,10 +184,13 @@ const databaseSslOptions:
+     }
+   : false;
+ 
++const effectiveDatabaseHost: string =
++  process.env["DATABASE_UNIX_SOCKET_DIR"]?.trim() || DatabaseHost.toString();
++
+ const replicationOptions:
+   | { replication: PostgresReplicationBlock }
+   | Record<never, never> = postgresReplicationOptions({
+-  masterHost: DatabaseHost.toString(),
++  masterHost: effectiveDatabaseHost,
+   masterPort: DatabasePort.toNumber(),
+   replicaHost: DatabaseReadReplicaHost
+     ? DatabaseReadReplicaHost.toString()
+@@ -203,7 +206,7 @@ const replicationOptions:
+ 
+ const dataSourceOptions: DataSourceOptions = {
+   type: DatabaseType.Postgres,
+-  host: DatabaseHost.toString(),
++  host: effectiveDatabaseHost,
+   port: DatabasePort.toNumber(),
+   username: DatabaseUsername,
+   password: DatabasePassword,
+diff --git a/packages/Common/Server/Infrastructure/Postgres/PostgresAdminConnection.ts b/packages/Common/Server/Infrastructure/Postgres/PostgresAdminConnection.ts
+index 4793ebab..2860dcde 100644
+--- a/packages/Common/Server/Infrastructure/Postgres/PostgresAdminConnection.ts
++++ b/packages/Common/Server/Infrastructure/Postgres/PostgresAdminConnection.ts
+@@ -75,7 +75,9 @@ export default class PostgresAdminConnection {
+   // The app's own server, user and TLS, on `database` (the app's database by default).
+   public static getAppTarget(database?: string): PostgresConnectionTarget {
+     return {
+-      host: DatabaseHost.toString(),
++      host:
++        process.env["DATABASE_UNIX_SOCKET_DIR"]?.trim() ||
++        DatabaseHost.toString(),
+       port: DatabasePort.toNumber(),
+       user: DatabaseUsername,
+       password: DatabasePassword,

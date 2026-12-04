@@ -1,0 +1,85 @@
+# Remove static imports and mounts for pruned non-core FeatureSets in App
+
+diff --git a/packages/App/Index.ts b/packages/App/Index.ts
+index f7460273..d9a07261 100644
+--- a/packages/App/Index.ts
++++ b/packages/App/Index.ts
+@@ -1,20 +1,10 @@
+-import APIReferenceRoutes from "./FeatureSet/APIReference/Index";
+ import BaseAPIRoutes from "./FeatureSet/BaseAPI/Index";
+-import DocsRoutes from "./FeatureSet/Docs/Index";
+-import DocsFeedbackStore from "./FeatureSet/Docs/Utils/DocsFeedbackStore";
+-import DocsSiteLinks from "Common/Server/Utils/HelpAndSupport/DocsSiteLinks";
+-import DocsSiteLinksStore from "Common/Server/Utils/HelpAndSupport/DocsSiteLinksStore";
+-import ProductFeedbackService from "Common/Server/Services/ProductFeedbackService";
+-import InstallRoutes from "./FeatureSet/Install/Index";
+ import FrontendRoutes from "./FeatureSet/Frontend/Index";
+ // import FeatureSets.
+ import IdentityRoutes from "./FeatureSet/Identity/Index";
+-import MCPRoutes from "./FeatureSet/MCP/Index";
+ import NotificationRoutes from "./FeatureSet/Notification/Index";
+ import WorkersRoutes from "./FeatureSet/Workers/Index";
+ import TelemetryRoutes from "./FeatureSet/Telemetry/Index";
+-import WorkflowRoutes from "./FeatureSet/Workflow/Index";
+-import RunbookRoutes from "./FeatureSet/Runbook/Index";
+ import AppMetricsAPI from "./API/Metrics";
+ import AdminHealthAPI from "./API/AdminHealth";
+ import EnterpriseLoader from "./Utils/EnterpriseLoader";
+@@ -22,7 +12,6 @@ import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
+ import RelaxedScimTeamLocksReport from "Common/Server/Utils/RelaxedScimTeamLocksReport";
+ import Express, {
+   ExpressApplication,
+-  ExpressRequest,
+   ExpressRouter,
+ } from "Common/Server/Utils/Express";
+ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
+@@ -468,49 +457,15 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
+     if (isFeatureSetEnabled("base-api")) {
+       await BaseAPIRoutes.init();
+     }
+-    if (isFeatureSetEnabled("mcp")) {
+-      await MCPRoutes.init();
+-    }
+     if (isFeatureSetEnabled("frontend")) {
+       await FrontendRoutes.init();
+     }
+-    if (isFeatureSetEnabled("docs")) {
+-      /*
+-       * "Was this page helpful?" kept for this server's admins, once a master
+-       * admin switches that on (#7209): the docs keep answers through this,
+-       * and keep nothing without it.
+-       */
+-      DocsFeedbackStore.useKeeper(ProductFeedbackService);
+-      /*
+-       * The docs and the API reference link to this server's own help, or
+-       * leave OneUptime's GitHub and Slack out, as Admin Dashboard > Settings
+-       * > Help and Support says (#10940): they read it through this, and link
+-       * to what they always did without it.
+-       */
+-      DocsSiteLinksStore.useReader((req: ExpressRequest) => {
+-        return DocsSiteLinks.getLinks(req);
+-      });
+-      await DocsRoutes.init();
+-    }
+-    if (isFeatureSetEnabled("install")) {
+-      // The agents' install scripts, at /install/<agent>.
+-      await InstallRoutes.init();
+-    }
+-    if (isFeatureSetEnabled("api-reference")) {
+-      await APIReferenceRoutes.init();
+-    }
+     if (isFeatureSetEnabled("workers")) {
+       await WorkersRoutes.init();
+     }
+     if (isFeatureSetEnabled("telemetry")) {
+       await TelemetryRoutes.init();
+     }
+-    if (isFeatureSetEnabled("workflow")) {
+-      await WorkflowRoutes.init();
+-    }
+-    if (isFeatureSetEnabled("runbook")) {
+-      await RunbookRoutes.init();
+-    }
+ 
+     // Add default routes to the app
+     await App.addDefaultRoutes();
