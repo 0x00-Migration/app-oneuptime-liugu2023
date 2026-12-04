@@ -28,6 +28,7 @@ import {
 import { proxyHttpRequest, proxyUpgrade, renderLoadingHtml } from "./adapter/proxy";
 import {
   ensureRuntimeExtracted,
+  shouldRunResidentClickHouse,
   startClickHouse,
   startOneUptimeApp,
   startPostgres,
@@ -108,12 +109,15 @@ async function bootStack(): Promise<void> {
     state.ports = ports;
     pushLog(state, "boot", `IPC socket dir: ${ipcSockDir} | internal ports: ${JSON.stringify(ports)}`);
 
-    state.phase = "starting PostgreSQL, Redis, and ClickHouse";
+    const residentClickHouse = shouldRunResidentClickHouse();
+    state.phase = residentClickHouse
+      ? "starting PostgreSQL, Redis, and ClickHouse"
+      : "starting PostgreSQL and Redis";
     const testUrl = initTestEndpoint(ports.testEndpoint);
     state.testEndpointPort = ports.testEndpoint;
     pushLog(state, "test-endpoint", `In-process Test Endpoint ready at ${testUrl}`);
 
-    await Promise.all([
+    const dbStarts: Array<Promise<void>> = [
       startPostgres(
         runtime.pgDir,
         runtime.nodeBin,
@@ -127,8 +131,20 @@ async function bootStack(): Promise<void> {
         supervisor,
       ),
       startRedis(runtime.redisDir, DATA_ROOT, ipcSockDir, secrets, logsDir, state, supervisor),
-      startClickHouse(runtime.clickhouseBin, DATA_ROOT, ports, secrets, logsDir, state, supervisor),
-    ]);
+    ];
+    if (residentClickHouse) {
+      dbStarts.push(
+        startClickHouse(runtime.clickhouseBin, DATA_ROOT, ports, secrets, logsDir, state, supervisor),
+      );
+    } else {
+      state.services.clickhouse = "ready";
+      pushLog(
+        state,
+        "clickhouse",
+        "Standby mode in <=1.5 GiB sandbox cgroup (CLICKHOUSE_CONNECT_NON_FATAL=true; saves ~645 MB RAM & 113 threads).",
+      );
+    }
+    await Promise.all(dbStarts);
 
     const handleAppUnexpectedExit = (reason: string): void => {
       if (shuttingDown || appRestartInFlight) return;
@@ -156,6 +172,7 @@ async function bootStack(): Promise<void> {
           await startOneUptimeApp(
             runtime.nodeBin,
             runtime.oneuptimeDir,
+            runtime.clickhouseBin,
             DATA_ROOT,
             ports,
             secrets,
@@ -187,6 +204,7 @@ async function bootStack(): Promise<void> {
     await startOneUptimeApp(
       runtime.nodeBin,
       runtime.oneuptimeDir,
+      runtime.clickhouseBin,
       DATA_ROOT,
       ports,
       secrets,

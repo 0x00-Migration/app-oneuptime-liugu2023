@@ -678,9 +678,46 @@ export async function startClickHouse(
   pushLog(state, "clickhouse", `Ready on 127.0.0.1:${ports.chHttp}`);
 }
 
+export function shouldRunResidentClickHouse(): boolean {
+  if (process.env.ENABLE_CLICKHOUSE === "true") return true;
+  if (process.env.ENABLE_CLICKHOUSE === "false") return false;
+  // ClickHouse static binary (~645 MB RSS / 113 threads) + OneUptime App (~465 MB) + WebView (~280 MB)
+  // exceeds Dopame OS's 1024 MiB cgroup memory.high and freezes both App and GUI.
+  // Inside <= 1536 MiB cgroups, run ClickHouse only during first-run Migrate.js and keep App running
+  // with OneUptime's built-in CLICKHOUSE_CONNECT_NON_FATAL=true (all core monitoring, incidents, and
+  // status pages run on PostgreSQL + Redis).
+  return getEffectiveMemoryLimitMb() > 1536;
+}
+
+export async function stopService(
+  name: ServiceName,
+  children: Map<ServiceName, ChildProcess>,
+): Promise<void> {
+  const child = children.get(name);
+  if (!child || child.exitCode !== null) return;
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    // ignore
+  }
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && child.exitCode === null) {
+    await sleep(50);
+  }
+  if (child.exitCode === null) {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // ignore
+    }
+  }
+  children.delete(name);
+}
+
 export async function startOneUptimeApp(
   nodeBin: string,
   oneuptimeDir: string,
+  clickhouseBin: string,
   dataRoot: string,
   ports: Ports,
   secrets: Secrets,
@@ -742,6 +779,7 @@ export async function startOneUptimeApp(
     CLICKHOUSE_PASSWORD: secrets.chPassword,
     CLICKHOUSE_DATABASE: "oneuptime",
     CLICKHOUSE_IS_HOST_HTTPS: "false",
+    CLICKHOUSE_CONNECT_NON_FATAL: "true",
     ONEUPTIME_SECRET: secrets.oneuptimeSecret,
     ENCRYPTION_SECRET: secrets.encryptionSecret,
     REGISTER_PROBE_KEY: secrets.registerProbeKey,
@@ -777,7 +815,15 @@ export async function startOneUptimeApp(
   const pgMigMarker = path.join(dataRoot, "data", "postgres", ".oneuptime-migrated");
   const chMigMarker = path.join(dataRoot, "data", "clickhouse", ".oneuptime-migrated");
   const migScript = path.join(appDir, "Migrate.js");
-  if (fs.existsSync(migScript) && (!fs.existsSync(pgMigMarker) || !fs.existsSync(chMigMarker))) {
+  const needsMigration =
+    fs.existsSync(migScript) &&
+    (!fs.existsSync(pgMigMarker) || (shouldRunResidentClickHouse() && !fs.existsSync(chMigMarker)));
+  if (needsMigration) {
+    let startedTempClickHouse = false;
+    if (!sup.children.has("clickhouse")) {
+      await startClickHouse(clickhouseBin, dataRoot, ports, secrets, logsDir, state, sup);
+      startedTempClickHouse = true;
+    }
     state.phase = "running database migrations (first launch)";
     pushLog(state, "app", "Running one-shot database & ClickHouse migrations...");
     const migEnv: NodeJS.ProcessEnv = {
@@ -785,48 +831,56 @@ export async function startOneUptimeApp(
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "true",
       DATABASE_MAX_OPEN_CONNECTIONS: "8",
     };
-    await new Promise<void>((resolve, reject) => {
-      const migChild = spawn(
-        nodeBin,
-        [
-          "--no-node-snapshot",
-          "--max-old-space-size=640",
-          "--v8-pool-size=2",
-          "Migrate.js",
-        ],
-        { cwd: appDir, env: migEnv, stdio: ["ignore", "pipe", "pipe"] },
-      );
-      sup.children.set("app", migChild);
-      attachLogs(state, "migrate", migChild, path.join(logsDir, "app.log"));
-      const timer = setTimeout(() => {
-        try {
-          migChild.kill("SIGTERM");
-        } catch {
-          // ignore
-        }
-        reject(new Error("OneUptime database migration timed out after 600s"));
-      }, 600_000);
-      migChild.on("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const migChild = spawn(
+          nodeBin,
+          [
+            "--no-node-snapshot",
+            "--max-old-space-size=512",
+            "--v8-pool-size=2",
+            "Migrate.js",
+          ],
+          { cwd: appDir, env: migEnv, stdio: ["ignore", "pipe", "pipe"] },
+        );
+        sup.children.set("app", migChild);
+        attachLogs(state, "migrate", migChild, path.join(logsDir, "app.log"));
+        const timer = setTimeout(() => {
+          try {
+            migChild.kill("SIGTERM");
+          } catch {
+            // ignore
+          }
+          reject(new Error("OneUptime database migration timed out after 600s"));
+        }, 600_000);
+        migChild.on("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+        migChild.on("exit", (code, signal) => {
+          clearTimeout(timer);
+          sup.children.delete("app");
+          if (code === 0) {
+            resolve();
+          } else {
+            reject(
+              new Error(
+                `OneUptime Migrate exited prematurely with ${signal ? `signal ${signal}` : `code ${code ?? 1}`}`,
+              ),
+            );
+          }
+        });
       });
-      migChild.on("exit", (code, signal) => {
-        clearTimeout(timer);
-        sup.children.delete("app");
-        if (code === 0) {
-          resolve();
-        } else {
-          reject(
-            new Error(
-              `OneUptime Migrate exited prematurely with ${signal ? `signal ${signal}` : `code ${code ?? 1}`}`,
-            ),
-          );
-        }
-      });
-    });
-    fs.writeFileSync(pgMigMarker, `${new Date().toISOString()}\n`);
-    fs.writeFileSync(chMigMarker, `${new Date().toISOString()}\n`);
-    pushLog(state, "app", "Database & ClickHouse migrations complete.");
+      fs.writeFileSync(pgMigMarker, `${new Date().toISOString()}\n`);
+      fs.writeFileSync(chMigMarker, `${new Date().toISOString()}\n`);
+      pushLog(state, "app", "Database & ClickHouse migrations complete.");
+    } finally {
+      if (startedTempClickHouse && !shouldRunResidentClickHouse()) {
+        pushLog(state, "clickhouse", "Stopping one-shot migration ClickHouse to free ~645 MB RAM for 1 GiB sandbox...");
+        await stopService("clickhouse", sup.children);
+        state.services.clickhouse = "ready";
+      }
+    }
   }
 
   state.phase = "starting OneUptime App";
@@ -840,7 +894,7 @@ export async function startOneUptimeApp(
     [
       "--no-node-snapshot",
       "--optimize-for-size",
-      "--max-old-space-size=448",
+      "--max-old-space-size=512",
       "--max-semi-space-size=4",
       "--v8-pool-size=2",
       "Index.js",

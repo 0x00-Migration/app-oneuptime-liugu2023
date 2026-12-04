@@ -110,7 +110,7 @@ acdev build
 
 - **首次启动**：需要按序解压随包压缩包（`Node.js` / `PostgreSQL` / `Redis` / `ClickHouse` / `OneUptime`）、初始化 PostgreSQL 数据目录并执行全套 PostgreSQL Schema 迁移与 ClickHouse 分析表/物化视图创建，约需 **1–2 分钟**（2 核低配环境约 2–4 分钟）。期间应用窗口会展示实时启动进度页（自动轮询 `/__acde/status` 显示解压进度与 5 项服务状态，不会白屏），就绪后自动跳转至 `/accounts` 账号页（点击 **Sign up.** 进入 `/accounts/register` 注册，已有会话时自动进入 `/dashboard`）。
 - **关闭再打开（数据不丢）**：应用自动检测 Dopame OS 沙箱挂载点——在真实 Dopame OS `bwrap` 沙箱中自动将全部持久化数据（PostgreSQL 数据库、Redis AOF、ClickHouse 数据表、随机生成的加密/探针密钥与测试靶机端口 `secrets.json`、日志）写入持久化磁盘目录 `~/.local/share/acde/storage/app-oneuptime`，并将解压后的运行时缓存写入 `~/.cache/acde/apps/oneuptime/runtime`（绝不写入内存 `tmpfs`）；在 `acdev dev` 开发模式下写入 `$ACDE_APP_DATA`。关闭窗口退出后重新打开应用，无需重新解压和迁移，约 **30–60 秒** 就绪，原账号、项目、监控（包括指向内置测试接口的监控）、故障、值班策略与状态页全部保留。
-- **内存占用自适应**：PostgreSQL `shared_buffers`、ClickHouse 内存上限与 Node.js V8 堆大小会根据宿主机内存自动调整（推荐 4 GB 及以上内存；2 GB 轻量虚拟机亦可正常启动运行）。
+- **内存占用自适应**：PostgreSQL `shared_buffers`、ClickHouse 内存上限与 Node.js V8 堆大小会根据 cgroup / 宿主机有效内存上限自动调整。在 Dopame OS 1.2.3 的 `1024 MiB` 单应用 cgroup 沙箱内（有效内存 ≤ 1.5 GiB 时），ClickHouse 仅在首次启动 `Migrate.js` 迁移阶段拉起并在迁移完成后自动退出待命（以 OneUptime 原生 `CLICKHOUSE_CONNECT_NON_FATAL=true` 运行），释放 ~645 MB 内存与 113 个线程给 Dashboard WebView 与 OneUptime App，确保监控、故障、值班、状态页等全部核心功能流畅运行且不触发 cgroup `memory.high` 限流；在 >1.5 GiB 环境或设置 `ENABLE_CLICKHOUSE=true` 时 ClickHouse 常驻运行。
 
 ### 5. 与原项目的差异及已知限制
 
