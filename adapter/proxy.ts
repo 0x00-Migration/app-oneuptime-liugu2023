@@ -170,13 +170,16 @@ export function renderLoadingHtml(): string {
           const html = await res.text();
           const finalUrl = res.url ? new URL(res.url, window.location.origin) : parsedTarget;
           const finalPath = finalUrl.pathname + finalUrl.search + (parsedTarget.hash || '');
-          try {
-            if (opts && opts.replace) {
-              window.history.replaceState(null, '', finalPath);
-            } else {
-              window.history.pushState(null, '', finalPath);
-            }
-          } catch (_) {}
+          currentAppArea = appAreaOf(finalUrl.pathname);
+          if (!(opts && opts.fromPopstate)) {
+            try {
+              if (opts && opts.replace) {
+                window.history.replaceState(null, '', finalPath);
+              } else {
+                window.history.pushState(null, '', finalPath);
+              }
+            } catch (_) {}
+          }
 
           const doc = new DOMParser().parseFromString(html, 'text/html');
           if (doc.title) document.title = doc.title;
@@ -247,6 +250,25 @@ export function renderLoadingHtml(): string {
           navInFlight = false;
         }
       }
+
+      let currentAppArea = '';
+      function appAreaOf(pathname) {
+        if (!pathname) return 'other';
+        if (pathname.startsWith('/accounts')) return 'accounts';
+        if (pathname.startsWith('/dashboard')) return 'dashboard';
+        if (pathname.startsWith('/status-page')) return 'status-page';
+        return 'other';
+      }
+
+      window.addEventListener('popstate', () => {
+        const targetArea = appAreaOf(window.location.pathname);
+        if (currentAppArea && targetArea !== currentAppArea) {
+          void softNavigate(
+            window.location.pathname + window.location.search + window.location.hash,
+            { replace: true, fromPopstate: true },
+          );
+        }
+      });
 
       window.__ONEUPTIME_SOFT_NAVIGATE__ = softNavigate;
 

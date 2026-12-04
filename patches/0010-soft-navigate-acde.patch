@@ -1,10 +1,27 @@
-# Prefer in-place soft navigation when hosted in Dopame OS (acdes 1.2.3) so cross-app jumps never trigger backend SIGTERM
+# Prefer in-place soft navigation when hosted in Dopame OS (acdes 1.2.3) so cross-app jumps and reloads never trigger backend SIGTERM
 
 diff --git a/packages/Common/UI/Utils/Navigation.ts b/packages/Common/UI/Utils/Navigation.ts
-index 5e21e94..3a1f273 100644
+index 5e21e94..9ace0ea 100644
 --- a/packages/Common/UI/Utils/Navigation.ts
 +++ b/packages/Common/UI/Utils/Navigation.ts
-@@ -471,6 +471,15 @@ abstract class Navigation {
+@@ -220,6 +220,16 @@ abstract class Navigation {
+   }
+ 
+   public static reload(): void {
++    const softNav =
++      (window as unknown as Record<string, unknown>)["__ONEUPTIME_SOFT_NAVIGATE__"] as
++        | ((url: string, opts?: { replace?: boolean }) => void)
++        | undefined;
++    if (typeof softNav === "function") {
++      softNav(window.location.pathname + window.location.search + window.location.hash, {
++        replace: true,
++      });
++      return;
++    }
+     window.location.reload();
+   }
+ 
+@@ -471,6 +481,15 @@ abstract class Navigation {
          );
        }
  
@@ -20,7 +37,7 @@ index 5e21e94..3a1f273 100644
        // A page loaded in full in place of this one, which Back then skips.
        if (options.replace) {
          window.location.replace(finalUrl);
-@@ -512,6 +521,24 @@ abstract class Navigation {
+@@ -512,6 +531,24 @@ abstract class Navigation {
       * browser's own dialog asks about while a page holds unsaved work.
       */
      if (to instanceof URL) {
@@ -45,3 +62,40 @@ index 5e21e94..3a1f273 100644
        window.location.href = finalUrl;
      }
    }
+diff --git a/packages/Common/UI/Utils/NewVersion/NewVersion.ts b/packages/Common/UI/Utils/NewVersion/NewVersion.ts
+index b734472..350db8b 100644
+--- a/packages/Common/UI/Utils/NewVersion/NewVersion.ts
++++ b/packages/Common/UI/Utils/NewVersion/NewVersion.ts
+@@ -474,6 +474,16 @@ export default class NewVersion {
+ 
+   private static reload(): void {
+     NewVersion.markReloading();
++    const softNav =
++      (window as unknown as Record<string, unknown>)["__ONEUPTIME_SOFT_NAVIGATE__"] as
++        | ((url: string, opts?: { replace?: boolean }) => void)
++        | undefined;
++    if (typeof softNav === "function") {
++      softNav(window.location.pathname + window.location.search + window.location.hash, {
++        replace: true,
++      });
++      return;
++    }
+     window.location.reload();
+   }
+ 
+@@ -520,6 +530,15 @@ export default class NewVersion {
+   ): void {
+     NewVersion.markReloading();
+ 
++    const softNav =
++      (window as unknown as Record<string, unknown>)["__ONEUPTIME_SOFT_NAVIGATE__"] as
++        | ((url: string, opts?: { replace?: boolean }) => void)
++        | undefined;
++    if (typeof softNav === "function") {
++      softNav(address, { replace: Boolean(options?.replace) });
++      return;
++    }
++
+     if (options?.replace) {
+       window.location.replace(address);
+       return;
