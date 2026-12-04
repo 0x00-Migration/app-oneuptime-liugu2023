@@ -18,6 +18,7 @@ import {
   loadOrCreateSecrets,
   persistTestEndpointPort,
   pushLog,
+  resolveAppDirectories,
   resolveIpcSocketDir,
   sendJson,
   waitForHttpOk,
@@ -36,7 +37,9 @@ import {
 import type { ServiceName, StackState } from "./adapter/types";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_ROOT = path.resolve(process.env.ACDE_APP_DATA || process.cwd());
+const APP_DIRS = resolveAppDirectories();
+const DATA_ROOT = APP_DIRS.dataRoot;
+const RUNTIME_ROOT = APP_DIRS.runtimeRoot;
 const BUNDLE_DIR = path.resolve(
   [
     path.resolve(__dirname, "runtime-bundle/_oneuptime_bundle"),
@@ -79,12 +82,17 @@ const supervisor = {
 
 async function bootStack(): Promise<void> {
   try {
+    pushLog(
+      state,
+      "boot",
+      `Storage resolved: data=${DATA_ROOT} (${APP_DIRS.dataFsType}) | runtime=${RUNTIME_ROOT} (${APP_DIRS.runtimeFsType})`,
+    );
     const logsDir = path.join(DATA_ROOT, "logs");
     fs.mkdirSync(logsDir, { recursive: true });
 
     const secrets = loadOrCreateSecrets(DATA_ROOT);
     const ipcSockDir = resolveIpcSocketDir(DATA_ROOT);
-    const runtime = await ensureRuntimeExtracted(BUNDLE_DIR, DATA_ROOT, state);
+    const runtime = await ensureRuntimeExtracted(BUNDLE_DIR, RUNTIME_ROOT, state);
     state.runtimeNodeBin = runtime.nodeBin;
     state.runtimeOneuptimeDir = runtime.oneuptimeDir;
 

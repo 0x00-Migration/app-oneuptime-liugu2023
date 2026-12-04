@@ -82,6 +82,87 @@ export function runCommand(
   });
 }
 
+export interface AppDirectories {
+  dataRoot: string;
+  runtimeRoot: string;
+  dataFsType: string;
+  runtimeFsType: string;
+}
+
+/**
+ * Determine the Linux filesystem type backing targetPath by inspecting /proc/self/mountinfo.
+ * Returns "unknown" on non-Linux hosts or if mountinfo cannot be read.
+ */
+export function getMountFsType(targetPath: string): string {
+  try {
+    const resolved = path.resolve(targetPath);
+    const lines = fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n");
+    let bestLen = -1;
+    let bestFs = "unknown";
+    for (const line of lines) {
+      if (!line) continue;
+      const sepIdx = line.indexOf(" - ");
+      if (sepIdx === -1) continue;
+      const left = line.slice(0, sepIdx).split(" ");
+      const right = line.slice(sepIdx + 3).split(" ");
+      const mountPoint = (left[4] || "").replace(/\\040/g, " ");
+      const fsType = right[0] || "unknown";
+      if (!mountPoint) continue;
+      const matches =
+        mountPoint === "/" ||
+        resolved === mountPoint ||
+        resolved.startsWith(`${mountPoint}/`);
+      if (matches && mountPoint.length > bestLen) {
+        bestLen = mountPoint.length;
+        bestFs = fsType;
+      }
+    }
+    return bestFs;
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * Resolve persistent data and extracted-runtime directories.
+ * In real Dopame OS (bwrap sandbox), $HOME is mounted on an ephemeral RAM tmpfs while
+ * $HOME/.local/share/acde/storage/app-<id> and $HOME/.cache/acde/apps/<id> are bind-mounted
+ * to persistent disk (acfs). When ACDE_APP_DATA falls inside tmpfs, automatically redirect
+ * persistent data to the bind-mounted storage directory and runtime extraction to the
+ * bind-mounted cache directory so data survives restarts and tmpfs never OOMs.
+ */
+export function resolveAppDirectories(): AppDirectories {
+  const appId = process.env.ACDE_APP_ID?.trim() || "oneuptime";
+  const home = process.env.HOME?.trim() || os.homedir();
+  const envDataRoot = path.resolve(process.env.ACDE_APP_DATA?.trim() || process.cwd());
+  const envFsType = getMountFsType(envDataRoot);
+
+  const bwrapStorage = path.join(home, ".local", "share", "acde", "storage", `app-${appId}`);
+  const bwrapCache = path.join(home, ".cache", "acde", "apps", appId);
+
+  let dataRoot = envDataRoot;
+  let dataFsType = envFsType;
+  if (envFsType === "tmpfs" && fs.existsSync(bwrapStorage)) {
+    const storageFs = getMountFsType(bwrapStorage);
+    if (storageFs !== "tmpfs") {
+      dataRoot = bwrapStorage;
+      dataFsType = storageFs;
+    }
+  }
+
+  let runtimeRoot = path.join(dataRoot, "runtime");
+  let runtimeFsType = dataFsType;
+  if (envFsType === "tmpfs" && fs.existsSync(bwrapCache)) {
+    const cacheFs = getMountFsType(bwrapCache);
+    if (cacheFs !== "tmpfs") {
+      runtimeRoot = path.join(bwrapCache, "runtime");
+      runtimeFsType = cacheFs;
+    }
+  }
+
+  return { dataRoot, runtimeRoot, dataFsType, runtimeFsType };
+}
+
 /**
  * Prefer $ACDE_APP_SOCKETS for native AF_UNIX sockets (per Dopame OS spec),
  * falling back to a short /tmp directory if unset or if sun_path would exceed Linux's 108-byte limit.

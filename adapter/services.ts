@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import {
   attachLogs,
@@ -26,7 +27,7 @@ export interface ServiceSupervisor {
 
 export async function ensureRuntimeExtracted(
   bundleDir: string,
-  dataRoot: string,
+  runtimeRoot: string,
   state: StackState,
 ): Promise<RuntimePaths> {
   const manifestPath = path.join(bundleDir, "manifest.json");
@@ -36,7 +37,6 @@ export async function ensureRuntimeExtracted(
   const manifest = JSON.parse(
     fs.readFileSync(manifestPath, "utf8"),
   ) as BundleManifest;
-  const runtimeRoot = path.join(dataRoot, "runtime");
   const runtimeDir = path.join(runtimeRoot, manifest.buildId);
   const readyMarker = path.join(runtimeDir, ".extracted");
 
@@ -47,21 +47,30 @@ export async function ensureRuntimeExtracted(
   const oneuptimeDir = path.join(runtimeDir, "oneuptime");
 
   if (!fs.existsSync(readyMarker)) {
-    state.phase = "extracting bundled services";
-    pushLog(state, "boot", `Extracting bundled runtime (${manifest.buildId})...`);
+    state.phase = "extracting bundled services (0/5)";
+    pushLog(state, "boot", `Extracting bundled runtime (${manifest.buildId}) into ${runtimeRoot}...`);
+    fs.mkdirSync(runtimeRoot, { recursive: true });
     for (const dir of [nodeDir, pgDir, redisDir, chDir, oneuptimeDir]) {
       fs.rmSync(dir, { recursive: true, force: true });
       fs.mkdirSync(dir, { recursive: true });
     }
 
     const archivesDir = path.join(bundleDir, "archives");
-    await Promise.all([
-      runCommand("tar", ["-xzf", path.join(archivesDir, "node-linux-x64.tar.gz"), "-C", nodeDir]),
-      runCommand("tar", ["-xzf", path.join(archivesDir, "postgres-linux-x64.tar.gz"), "-C", pgDir]),
-      runCommand("tar", ["-xzf", path.join(archivesDir, "redis-linux-x64.tar.gz"), "-C", redisDir]),
-      runCommand("tar", ["-xzf", path.join(archivesDir, "clickhouse-linux-x64.tar.gz"), "-C", chDir]),
-      runCommand("tar", ["-xzf", path.join(archivesDir, "oneuptime-linux-x64.tar.gz"), "-C", oneuptimeDir]),
-    ]);
+    const steps: Array<readonly [string, string, string]> = [
+      ["Node.js runtime", "node-linux-x64.tar.gz", nodeDir],
+      ["PostgreSQL", "postgres-linux-x64.tar.gz", pgDir],
+      ["Redis", "redis-linux-x64.tar.gz", redisDir],
+      ["ClickHouse", "clickhouse-linux-x64.tar.gz", chDir],
+      ["OneUptime core", "oneuptime-linux-x64.tar.gz", oneuptimeDir],
+    ];
+    // Extract sequentially to keep peak RAM & disk I/O low on 2-core / 2 GB VMs
+    // and report live per-archive progress on the startup page.
+    for (let i = 0; i < steps.length; i++) {
+      const [label, archive, targetDir] = steps[i]!;
+      state.phase = `extracting ${label} (${i + 1}/${steps.length})`;
+      pushLog(state, "boot", `Extracting ${label} (${i + 1}/${steps.length})...`);
+      await runCommand("tar", ["-xzf", path.join(archivesDir, archive), "-C", targetDir]);
+    }
 
     fs.writeFileSync(readyMarker, `${new Date().toISOString()}\n`);
 
@@ -228,6 +237,9 @@ export async function startPostgres(
     }
   }
 
+  const totalMemMb = Math.floor(os.totalmem() / 1048576);
+  const pgSharedBuffers = totalMemMb <= 4096 ? "64MB" : "128MB";
+
   // Pure AF_UNIX mode: listen_addresses='' (zero TCP ports opened)
   const child = spawn(
     path.join(pgDir, "bin", "postgres"),
@@ -237,7 +249,7 @@ export async function startPostgres(
       "-p", String(port),
       "-k", pgSockDir,
       "-c", "listen_addresses=",
-      "-c", "shared_buffers=128MB",
+      "-c", `shared_buffers=${pgSharedBuffers}`,
       "-c", "max_connections=100",
       "-c", "logging_collector=off",
     ],
@@ -393,12 +405,12 @@ export async function startRedis(
   pushLog(state, "redis", `Ready via AF_UNIX socket ${redisSock}`);
 }
 
-function buildClickHouseUsersXml(password: string): string {
+function buildClickHouseUsersXml(password: string, maxQueryMemBytes: number): string {
   return `<?xml version="1.0"?>
 <clickhouse>
   <profiles>
     <default>
-      <max_memory_usage>2147483648</max_memory_usage>
+      <max_memory_usage>${maxQueryMemBytes}</max_memory_usage>
       <load_balancing>random</load_balancing>
       <async_insert_busy_timeout_ms>1000</async_insert_busy_timeout_ms>
     </default>
@@ -443,6 +455,7 @@ function buildClickHouseConfigXml(opts: {
   usersXmlPath: string;
   ports: Ports;
   password: string;
+  memRatio: number;
 }): string {
   const { ports } = opts;
   return `<?xml version="1.0"?>
@@ -463,9 +476,11 @@ function buildClickHouseConfigXml(opts: {
   <max_connections>128</max_connections>
   <keep_alive_timeout>10</keep_alive_timeout>
   <max_concurrent_queries>200</max_concurrent_queries>
-  <max_server_memory_usage_to_ram_ratio>0.4</max_server_memory_usage_to_ram_ratio>
-  <mark_cache_size>67108864</mark_cache_size>
+  <max_server_memory_usage_to_ram_ratio>${opts.memRatio}</max_server_memory_usage_to_ram_ratio>
+  <mark_cache_size>33554432</mark_cache_size>
   <uncompressed_cache_size>0</uncompressed_cache_size>
+  <background_pool_size>2</background_pool_size>
+  <background_schedule_pool_size>4</background_schedule_pool_size>
   <path>${opts.chData}/</path>
   <tmp_path>${opts.chTmp}/</tmp_path>
   <user_files_path>${opts.chUserFiles}/</user_files_path>
@@ -571,12 +586,15 @@ export async function startClickHouse(
     fs.mkdirSync(dir, { recursive: true });
   }
 
+  const totalMemMb = Math.floor(os.totalmem() / 1048576);
+  const maxQueryMemBytes = totalMemMb <= 4096 ? 536870912 : 2147483648;
+  const memRatio = totalMemMb <= 4096 ? 0.25 : 0.4;
   const usersXmlPath = path.join(chData, "users.xml");
   const configXmlPath = path.join(chData, "config.xml");
-  fs.writeFileSync(usersXmlPath, buildClickHouseUsersXml(secrets.chPassword), { mode: 0o600 });
+  fs.writeFileSync(usersXmlPath, buildClickHouseUsersXml(secrets.chPassword, maxQueryMemBytes), { mode: 0o600 });
   fs.writeFileSync(
     configXmlPath,
-    buildClickHouseConfigXml({ ...dirs, usersXmlPath, ports, password: secrets.chPassword }),
+    buildClickHouseConfigXml({ ...dirs, usersXmlPath, ports, password: secrets.chPassword, memRatio }),
     { mode: 0o600 },
   );
 
@@ -651,9 +669,17 @@ export async function startOneUptimeApp(
 ): Promise<void> {
   state.services.app = "starting";
   const appDir = path.join(oneuptimeDir, "packages", "App");
+  const totalMemMb = Math.floor(os.totalmem() / 1048576);
+  const appHeapMb = totalMemMb <= 3072 ? 896 : totalMemMb <= 6144 ? 1280 : 1536;
+  const existingNoProxy = process.env.NO_PROXY || process.env.no_proxy || "127.0.0.1,localhost,::1";
+  const mergedNoProxy = existingNoProxy.includes("acde.local")
+    ? existingNoProxy
+    : `${existingNoProxy},acde.local`;
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    NO_PROXY: mergedNoProxy,
+    no_proxy: mergedNoProxy,
     NODE_ENV: "production",
     PRODUCTION: "true",
     ENVIRONMENT: "production",
@@ -702,7 +728,7 @@ export async function startOneUptimeApp(
     ALLOW_PRIVATE_NETWORK_WEBHOOKS: "true",
     DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES: "false",
     LOG_LEVEL: "INFO",
-    NODE_OPTIONS: "--max-old-space-size=1536",
+    NODE_OPTIONS: `--max-old-space-size=${appHeapMb}`,
   };
 
   const child = spawn(
@@ -763,9 +789,17 @@ export async function startOneUptimeProbe(
 ): Promise<void> {
   state.services.probe = "starting";
   const probeDir = path.join(oneuptimeDir, "packages", "Probe");
+  const totalMemMb = Math.floor(os.totalmem() / 1048576);
+  const probeHeapMb = totalMemMb <= 3072 ? 320 : 512;
+  const existingNoProxy = process.env.NO_PROXY || process.env.no_proxy || "127.0.0.1,localhost,::1";
+  const mergedNoProxy = existingNoProxy.includes("acde.local")
+    ? existingNoProxy
+    : `${existingNoProxy},acde.local`;
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    NO_PROXY: mergedNoProxy,
+    no_proxy: mergedNoProxy,
     NODE_ENV: "production",
     PRODUCTION: "true",
     BIND_HOST: "127.0.0.1",
@@ -787,7 +821,7 @@ export async function startOneUptimeProbe(
     BILLING_ENABLED: "false",
     DISABLE_TELEMETRY: "true",
     LOG_LEVEL: "INFO",
-    NODE_OPTIONS: "--max-old-space-size=512",
+    NODE_OPTIONS: `--max-old-space-size=${probeHeapMb}`,
   };
 
   const child = spawn(
