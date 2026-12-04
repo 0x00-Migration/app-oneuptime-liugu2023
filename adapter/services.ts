@@ -479,16 +479,20 @@ function buildClickHouseConfigXml(opts: {
   <max_connections>32</max_connections>
   <keep_alive_timeout>10</keep_alive_timeout>
   <max_concurrent_queries>16</max_concurrent_queries>
-  <concurrent_threads_soft_limit_num>4</concurrent_threads_soft_limit_num>
+  <concurrent_threads_soft_limit_num>2</concurrent_threads_soft_limit_num>
   <max_thread_pool_size>160</max_thread_pool_size>
-  <max_thread_pool_free_size>8</max_thread_pool_free_size>
+  <max_thread_pool_free_size>4</max_thread_pool_free_size>
   <thread_pool_queue_size>256</thread_pool_queue_size>
   <io_thread_pool_size>2</io_thread_pool_size>
   <max_io_thread_pool_size>4</max_io_thread_pool_size>
   <max_io_thread_pool_free_size>1</max_io_thread_pool_free_size>
+  <max_active_parts_loading_thread_pool_size>2</max_active_parts_loading_thread_pool_size>
+  <max_outdated_parts_loading_thread_pool_size>2</max_outdated_parts_loading_thread_pool_size>
+  <max_unexpected_parts_loading_thread_pool_size>2</max_unexpected_parts_loading_thread_pool_size>
+  <max_parts_cleaning_thread_pool_size>2</max_parts_cleaning_thread_pool_size>
   <background_pool_size>2</background_pool_size>
   <background_merges_mutations_concurrency_ratio>2</background_merges_mutations_concurrency_ratio>
-  <background_schedule_pool_size>8</background_schedule_pool_size>
+  <background_schedule_pool_size>6</background_schedule_pool_size>
   <background_distributed_schedule_pool_size>1</background_distributed_schedule_pool_size>
   <background_message_broker_schedule_pool_size>1</background_message_broker_schedule_pool_size>
   <background_buffer_flush_schedule_pool_size>1</background_buffer_flush_schedule_pool_size>
@@ -571,19 +575,6 @@ function buildClickHouseConfigXml(opts: {
       <path>${opts.chAccess}/</path>
     </local_directory>
   </user_directories>
-  <query_log remove="1" />
-  <trace_log remove="1" />
-  <text_log remove="1" />
-  <part_log remove="1" />
-  <metric_log remove="1" />
-  <asynchronous_metric_log remove="1" />
-  <asynchronous_insert_log remove="1" />
-  <error_log remove="1" />
-  <processors_profile_log remove="1" />
-  <query_views_log remove="1" />
-  <query_thread_log remove="1" />
-  <query_metric_log remove="1" />
-  <opentelemetry_span_log remove="1" />
 </clickhouse>
 `;
 }
