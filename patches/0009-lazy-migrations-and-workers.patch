@@ -1,0 +1,60 @@
+# Lazy-load PostgreSQL SchemaMigrations, Workers FeatureSet, and OpenAPI spec prewarm to keep App under 1 GiB cgroup
+
+diff --git a/packages/App/Index.ts b/packages/App/Index.ts
+--- a/packages/App/Index.ts
++++ b/packages/App/Index.ts
+@@ -3,7 +3,6 @@ import FrontendRoutes from "./FeatureSet/Frontend/Index";
+ // import FeatureSets.
+ import IdentityRoutes from "./FeatureSet/Identity/Index";
+ import NotificationRoutes from "./FeatureSet/Notification/Index";
+-import WorkersRoutes from "./FeatureSet/Workers/Index";
+ import TelemetryRoutes from "./FeatureSet/Telemetry/Index";
+ import AppMetricsAPI from "./API/Metrics";
+ import AdminHealthAPI from "./API/AdminHealth";
+@@ -460,7 +459,9 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
+     if (isFeatureSetEnabled("frontend")) {
+       await FrontendRoutes.init();
+     }
+     if (isFeatureSetEnabled("workers")) {
+-      await WorkersRoutes.init();
++      // eslint-disable-next-line @typescript-eslint/no-require-imports
++      const WorkersRoutes = require("./FeatureSet/Workers/Index").default;
++      await WorkersRoutes.init();
+     }
+     if (isFeatureSetEnabled("telemetry")) {
+@@ -512,7 +513,11 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
+      * mount the base API; if /api/openapi/spec is hit before the timer fires,
+      * OpenAPIUtil.getOpenAPISpecResponse() builds and caches it lazily on demand.
+      */
+-    if (ReceivesIngressTraffic && isFeatureSetEnabled("base-api")) {
++    if (
++      ReceivesIngressTraffic &&
++      isFeatureSetEnabled("base-api") &&
++      process.env["DISABLE_OPENAPI_PREWARM"] !== "true"
++    ) {
+       const openApiPrewarmTimer: ReturnType<typeof setTimeout> = setTimeout(
+         () => {
+           try {
+diff --git a/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts b/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts
+--- a/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts
++++ b/packages/Common/Server/Infrastructure/Postgres/DataSourceOptions.ts
+@@ -29,7 +29,6 @@ import {
+ } from "../../../Server/EnvironmentConfig";
+ import CancelOnTimeoutClient from "./CancelOnTimeoutClient";
+ import PostgresQueryLogger from "./PostgresQueryLogger";
+-import Migrations from "./SchemaMigrations/Index";
+ import logger from "../../Utils/Logger";
+ import Telemetry from "../../Utils/Telemetry";
+ import AppMetrics from "../../Utils/Telemetry/AppMetrics";
+@@ -213,7 +212,10 @@ const dataSourceOptions: DataSourceOptions = {
+     ? { replication: replicationOptions.replication }
+     : {}),
+   migrationsTableName: "migrations",
+-  migrations: Migrations,
++  migrations: RunDatabaseMigrationsOnBoot
++    ? // eslint-disable-next-line @typescript-eslint/no-require-imports
++      require("./SchemaMigrations/Index").default
++    : [],
+   /*
+    * Whether this process applies the schema migrations when it connects
+    * (RunDatabaseMigrationsOnBoot: off on runtime pods when a dedicated

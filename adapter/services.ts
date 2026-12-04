@@ -508,7 +508,7 @@ function buildClickHouseConfigXml(opts: {
     <max_part_loading_threads>1</max_part_loading_threads>
     <max_part_removal_threads>1</max_part_removal_threads>
   </merge_tree>
-  <max_server_memory_usage>188743680</max_server_memory_usage>
+  <max_server_memory_usage>268435456</max_server_memory_usage>
   <max_server_memory_usage_to_ram_ratio>${opts.memRatio}</max_server_memory_usage_to_ram_ratio>
   <mark_cache_size>4194304</mark_cache_size>
   <uncompressed_cache_size>0</uncompressed_cache_size>
@@ -707,7 +707,7 @@ export async function startOneUptimeApp(
     IS_ENTERPRISE_EDITION: "false",
     BILLING_ENABLED: "false",
     APP_ROLE: "all",
-    ENABLED_FEATURES: "identity,notification,base-api,frontend,workers,telemetry",
+    ENABLED_FEATURES: "identity,notification,base-api,frontend,telemetry",
     BIND_HOST: "127.0.0.1",
     APP_PORT: String(ports.app),
     PORT: String(ports.app),
@@ -743,6 +743,7 @@ export async function startOneUptimeApp(
     DISABLE_TELEMETRY: "true",
     DISABLE_TELEMETRY_INGESTION: "false",
     DISABLE_UPDATE_CHECK: "true",
+    DISABLE_OPENAPI_PREWARM: "true",
     DISABLE_GRPC_SERVER: "true",
     MQTT_INGEST_ENABLED: "false",
     CAPTCHA_ENABLED: "false",
@@ -784,7 +785,7 @@ export async function startOneUptimeApp(
         nodeBin,
         [
           "--no-node-snapshot",
-          "--max-old-space-size=768",
+          "--max-old-space-size=640",
           "--v8-pool-size=2",
           "Migrate.js",
         ],
@@ -833,7 +834,7 @@ export async function startOneUptimeApp(
     nodeBin,
     [
       "--no-node-snapshot",
-      "--max-old-space-size=768",
+      "--max-old-space-size=512",
       "--v8-pool-size=2",
       "Index.js",
     ],
