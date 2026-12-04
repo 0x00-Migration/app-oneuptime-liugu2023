@@ -82,6 +82,24 @@ export function runCommand(
   });
 }
 
+export function getEffectiveMemoryLimitMb(): number {
+  const hostMb = Math.floor(os.totalmem() / 1048576);
+  for (const cgPath of ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]) {
+    try {
+      const raw = fs.readFileSync(cgPath, "utf8").trim();
+      if (raw && raw !== "max") {
+        const bytes = Number(raw);
+        if (Number.isFinite(bytes) && bytes > 128 * 1048576 && bytes < hostMb * 1048576) {
+          return Math.floor(bytes / 1048576);
+        }
+      }
+    } catch {
+      // Not in a cgroup with readable memory limit
+    }
+  }
+  return hostMb;
+}
+
 export interface AppDirectories {
   dataRoot: string;
   runtimeRoot: string;

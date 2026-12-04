@@ -125,6 +125,7 @@ async function bootStack(): Promise<void> {
     await startOneUptimeApp(
       runtime.nodeBin,
       runtime.oneuptimeDir,
+      DATA_ROOT,
       ports,
       secrets,
       PUBLIC_HOST,

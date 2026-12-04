@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   attachLogs,
+  getEffectiveMemoryLimitMb,
   pushLog,
   runCommand,
   sleep,
@@ -237,10 +238,7 @@ export async function startPostgres(
     }
   }
 
-  const totalMemMb = Math.floor(os.totalmem() / 1048576);
-  const pgSharedBuffers = totalMemMb <= 4096 ? "64MB" : "128MB";
-
-  // Pure AF_UNIX mode: listen_addresses='' (zero TCP ports opened)
+  // Pure AF_UNIX mode: listen_addresses='' (zero TCP ports opened), lean RAM for 1 GiB sandbox cgroup
   const child = spawn(
     path.join(pgDir, "bin", "postgres"),
     [
@@ -249,8 +247,9 @@ export async function startPostgres(
       "-p", String(port),
       "-k", pgSockDir,
       "-c", "listen_addresses=",
-      "-c", `shared_buffers=${pgSharedBuffers}`,
-      "-c", "max_connections=60",
+      "-c", "shared_buffers=24MB",
+      "-c", "work_mem=2MB",
+      "-c", "max_connections=30",
       "-c", "max_worker_processes=4",
       "-c", "max_parallel_workers=2",
       "-c", "logging_collector=off",
@@ -509,8 +508,9 @@ function buildClickHouseConfigXml(opts: {
     <max_part_loading_threads>1</max_part_loading_threads>
     <max_part_removal_threads>1</max_part_removal_threads>
   </merge_tree>
+  <max_server_memory_usage>268435456</max_server_memory_usage>
   <max_server_memory_usage_to_ram_ratio>${opts.memRatio}</max_server_memory_usage_to_ram_ratio>
-  <mark_cache_size>33554432</mark_cache_size>
+  <mark_cache_size>8388608</mark_cache_size>
   <uncompressed_cache_size>0</uncompressed_cache_size>
   <path>${opts.chData}/</path>
   <tmp_path>${opts.chTmp}/</tmp_path>
@@ -604,9 +604,9 @@ export async function startClickHouse(
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  const totalMemMb = Math.floor(os.totalmem() / 1048576);
-  const maxQueryMemBytes = totalMemMb <= 4096 ? 536870912 : 2147483648;
-  const memRatio = totalMemMb <= 4096 ? 0.25 : 0.4;
+  const effectiveMemMb = getEffectiveMemoryLimitMb();
+  const maxQueryMemBytes = 167772160;
+  const memRatio = effectiveMemMb <= 4096 ? 0.2 : 0.25;
   const usersXmlPath = path.join(chData, "users.xml");
   const configXmlPath = path.join(chData, "config.xml");
   fs.writeFileSync(usersXmlPath, buildClickHouseUsersXml(secrets.chPassword, maxQueryMemBytes), { mode: 0o600 });
@@ -624,9 +624,9 @@ export async function startClickHouse(
   sup.children.set("clickhouse", child);
   attachLogs(state, "clickhouse", child, path.join(logsDir, "clickhouse.log"));
 
-  let exitedEarly: number | null = null;
-  child.on("exit", (code) => {
-    exitedEarly = code ?? 1;
+  let exitedEarly: string | null = null;
+  child.on("exit", (code, signal) => {
+    exitedEarly = signal ? `signal ${signal}` : `code ${code ?? 1}`;
     if (!sup.isShuttingDown()) state.services.clickhouse = "error";
   });
 
@@ -636,7 +636,7 @@ export async function startClickHouse(
     sup.isShuttingDown,
     () => {
       if (exitedEarly !== null) {
-        throw new Error(`ClickHouse exited prematurely with code ${exitedEarly}`);
+        throw new Error(`ClickHouse exited prematurely with ${exitedEarly}`);
       }
     },
   );
@@ -678,6 +678,7 @@ export async function startClickHouse(
 export async function startOneUptimeApp(
   nodeBin: string,
   oneuptimeDir: string,
+  dataRoot: string,
   ports: Ports,
   secrets: Secrets,
   publicHost: string,
@@ -687,14 +688,12 @@ export async function startOneUptimeApp(
 ): Promise<void> {
   state.services.app = "starting";
   const appDir = path.join(oneuptimeDir, "packages", "App");
-  const totalMemMb = Math.floor(os.totalmem() / 1048576);
-  const appHeapMb = totalMemMb <= 3072 ? 896 : totalMemMb <= 6144 ? 1280 : 1536;
   const existingNoProxy = process.env.NO_PROXY || process.env.no_proxy || "127.0.0.1,localhost,::1";
   const mergedNoProxy = existingNoProxy.includes("acde.local")
     ? existingNoProxy
     : `${existingNoProxy},acde.local`;
 
-  const env: NodeJS.ProcessEnv = {
+  const baseEnv: NodeJS.ProcessEnv = {
     ...process.env,
     NO_PROXY: mergedNoProxy,
     no_proxy: mergedNoProxy,
@@ -718,6 +717,8 @@ export async function startOneUptimeApp(
     DATABASE_USERNAME: "postgres",
     DATABASE_PASSWORD: secrets.pgPassword,
     DATABASE_NAME: "oneuptimedb",
+    DATABASE_MAX_OPEN_CONNECTIONS: "12",
+    DATABASE_MAX_QUEUE_JOB_CONNECTIONS: "4",
     VALKEY_HOST: "127.0.0.1",
     VALKEY_PORT: String(ports.redis),
     VALKEY_PASSWORD: secrets.redisPassword,
@@ -736,7 +737,6 @@ export async function startOneUptimeApp(
     ONEUPTIME_SECRET: secrets.oneuptimeSecret,
     ENCRYPTION_SECRET: secrets.encryptionSecret,
     REGISTER_PROBE_KEY: secrets.registerProbeKey,
-    RUN_DATABASE_MIGRATIONS_ON_BOOT: "true",
     DISABLE_TELEMETRY: "true",
     DISABLE_TELEMETRY_INGESTION: "false",
     DISABLE_UPDATE_CHECK: "true",
@@ -747,15 +747,82 @@ export async function startOneUptimeApp(
     DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES: "false",
     LOG_LEVEL: "INFO",
     UV_THREADPOOL_SIZE: "2",
-    NODE_OPTIONS: `--max-old-space-size=${appHeapMb} --v8-pool-size=2`,
+  };
+
+  // Run one-shot Migrate.js before App starts whenever Postgres or ClickHouse hasn't been
+  // migrated yet. Running migrations in a short-lived process frees ~160 MB of migration
+  // modules from V8's require cache so the resident App fits cleanly inside Dopame OS's 1 GiB cgroup.
+  const pgMigMarker = path.join(dataRoot, "data", "postgres", ".oneuptime-migrated");
+  const chMigMarker = path.join(dataRoot, "data", "clickhouse", ".oneuptime-migrated");
+  const migScript = path.join(appDir, "Migrate.js");
+  if (fs.existsSync(migScript) && (!fs.existsSync(pgMigMarker) || !fs.existsSync(chMigMarker))) {
+    state.phase = "running database migrations (first launch)";
+    pushLog(state, "app", "Running one-shot database & ClickHouse migrations...");
+    const migEnv: NodeJS.ProcessEnv = {
+      ...baseEnv,
+      RUN_DATABASE_MIGRATIONS_ON_BOOT: "true",
+      DATABASE_MAX_OPEN_CONNECTIONS: "8",
+    };
+    await new Promise<void>((resolve, reject) => {
+      const migChild = spawn(
+        nodeBin,
+        [
+          "--no-node-snapshot",
+          "--optimize-for-size",
+          "--max-old-space-size=448",
+          "--max-semi-space-size=4",
+          "--v8-pool-size=2",
+          "Migrate.js",
+        ],
+        { cwd: appDir, env: migEnv, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      sup.children.set("app", migChild);
+      attachLogs(state, "migrate", migChild, path.join(logsDir, "app.log"));
+      const timer = setTimeout(() => {
+        try {
+          migChild.kill("SIGTERM");
+        } catch {
+          // ignore
+        }
+        reject(new Error("OneUptime database migration timed out after 600s"));
+      }, 600_000);
+      migChild.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      migChild.on("exit", (code, signal) => {
+        clearTimeout(timer);
+        sup.children.delete("app");
+        if (code === 0) {
+          resolve();
+        } else {
+          reject(
+            new Error(
+              `OneUptime Migrate exited prematurely with ${signal ? `signal ${signal}` : `code ${code ?? 1}`}`,
+            ),
+          );
+        }
+      });
+    });
+    fs.writeFileSync(pgMigMarker, `${new Date().toISOString()}\n`);
+    fs.writeFileSync(chMigMarker, `${new Date().toISOString()}\n`);
+    pushLog(state, "app", "Database & ClickHouse migrations complete.");
+  }
+
+  state.phase = "starting OneUptime App";
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    RUN_DATABASE_MIGRATIONS_ON_BOOT: "false",
   };
 
   const child = spawn(
     nodeBin,
     [
       "--no-node-snapshot",
-      "--require",
-      "Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
+      "--optimize-for-size",
+      "--max-old-space-size=416",
+      "--max-semi-space-size=4",
+      "--v8-pool-size=2",
       "Index.js",
     ],
     { cwd: appDir, env, stdio: ["ignore", "pipe", "pipe"] },
@@ -763,9 +830,9 @@ export async function startOneUptimeApp(
   sup.children.set("app", child);
   attachLogs(state, "app", child, path.join(logsDir, "app.log"));
 
-  let exitedEarly: number | null = null;
-  child.on("exit", (code) => {
-    exitedEarly = code ?? 1;
+  let exitedEarly: string | null = null;
+  child.on("exit", (code, signal) => {
+    exitedEarly = signal ? `signal ${signal}` : `code ${code ?? 1}`;
     if (!sup.isShuttingDown()) state.services.app = "error";
   });
 
@@ -775,7 +842,7 @@ export async function startOneUptimeApp(
     sup.isShuttingDown,
     () => {
       if (exitedEarly !== null) {
-        throw new Error(`OneUptime App exited prematurely with code ${exitedEarly}`);
+        throw new Error(`OneUptime App exited prematurely with ${exitedEarly}`);
       }
     },
   );
@@ -787,7 +854,7 @@ export async function startOneUptimeApp(
     sup.isShuttingDown,
     () => {
       if (exitedEarly !== null) {
-        throw new Error(`OneUptime App exited prematurely with code ${exitedEarly}`);
+        throw new Error(`OneUptime App exited prematurely with ${exitedEarly}`);
       }
     },
   );
@@ -808,8 +875,6 @@ export async function startOneUptimeProbe(
 ): Promise<void> {
   state.services.probe = "starting";
   const probeDir = path.join(oneuptimeDir, "packages", "Probe");
-  const totalMemMb = Math.floor(os.totalmem() / 1048576);
-  const probeHeapMb = totalMemMb <= 3072 ? 320 : 512;
   const existingNoProxy = process.env.NO_PROXY || process.env.no_proxy || "127.0.0.1,localhost,::1";
   const mergedNoProxy = existingNoProxy.includes("acde.local")
     ? existingNoProxy
@@ -829,7 +894,7 @@ export async function startOneUptimeProbe(
     PROBE_KEY: secrets.probeKey,
     REGISTER_PROBE_KEY: secrets.registerProbeKey,
     PROBE_CORE_MONITORS_ONLY: "true",
-    PROBE_MONITORING_WORKERS: "2",
+    PROBE_MONITORING_WORKERS: "1",
     PROBE_MONITOR_FETCH_LIMIT: "20",
     PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: "true",
     PROBE_ALLOW_LOOPBACK_MONITORS: "true",
@@ -841,15 +906,16 @@ export async function startOneUptimeProbe(
     DISABLE_TELEMETRY: "true",
     LOG_LEVEL: "INFO",
     UV_THREADPOOL_SIZE: "2",
-    NODE_OPTIONS: `--max-old-space-size=${probeHeapMb} --v8-pool-size=2`,
   };
 
   const child = spawn(
     nodeBin,
     [
       "--no-node-snapshot",
-      "--require",
-      "Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
+      "--optimize-for-size",
+      "--max-old-space-size=128",
+      "--max-semi-space-size=2",
+      "--v8-pool-size=2",
       "Index.js",
     ],
     { cwd: probeDir, env, stdio: ["ignore", "pipe", "pipe"] },
@@ -857,9 +923,9 @@ export async function startOneUptimeProbe(
   sup.children.set("probe", child);
   attachLogs(state, "probe", child, path.join(logsDir, "probe.log"));
 
-  let exitedEarly: number | null = null;
-  child.on("exit", (code) => {
-    exitedEarly = code ?? 1;
+  let exitedEarly: string | null = null;
+  child.on("exit", (code, signal) => {
+    exitedEarly = signal ? `signal ${signal}` : `code ${code ?? 1}`;
     if (!sup.isShuttingDown()) state.services.probe = "error";
   });
 
@@ -869,7 +935,7 @@ export async function startOneUptimeProbe(
     sup.isShuttingDown,
     () => {
       if (exitedEarly !== null) {
-        throw new Error(`OneUptime Probe exited prematurely with code ${exitedEarly}`);
+        throw new Error(`OneUptime Probe exited prematurely with ${exitedEarly}`);
       }
     },
   );
