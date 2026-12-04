@@ -124,8 +124,10 @@ export const DESKTOP_BAR_JS = `(function () {
       '#acde-oneuptime-modal .ou-toast.err { background: #450a0a; border-color: #991b1b; color: #fecaca; }',
       '#acde-oneuptime-modal pre { margin: 12px 0 0; padding: 12px; border-radius: 8px; background: #020617; border: 1px solid #1e293b; color: #cbd5e1; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; }',
       '#acde-oneuptime-modal .ou-status { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: #1e293b; font-size: 12px; }',
-      '[data-testid="navbar-menu-backdrop"] { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: rgba(15, 23, 42, 0.55) !important; }',
-      '[data-testid="navbar-menu-panel"] { position: fixed !important; top: 56px !important; left: 80px !important; right: 80px !important; width: auto !important; max-width: 860px !important; margin: 0 auto !important; transform: none !important; max-height: calc(100vh - 88px) !important; overflow-y: auto !important; opacity: 1 !important; visibility: visible !important; z-index: 2147483500 !important; }'
+      'div[role="dialog"][aria-modal="true"] { position: fixed !important; inset: 0 !important; z-index: 2147483500 !important; }',
+      '[data-testid="navbar-menu-backdrop"] { display: none !important; }',
+      'div[role="dialog"][aria-modal="true"] > div:last-child { position: fixed !important; inset: 0 !important; background: rgba(15, 23, 42, 0.55) !important; overflow-y: auto !important; padding: 56px 24px 24px !important; }',
+      '[data-testid="navbar-menu-panel"] { position: relative !important; top: auto !important; left: auto !important; right: auto !important; margin: 0 auto !important; width: 100% !important; max-width: 860px !important; max-height: 75vh !important; background: #ffffff !important; color: #111827 !important; border: 1px solid #cbd5e1 !important; border-radius: 12px !important; overflow-y: auto !important; opacity: 1 !important; transform: none !important; transition: none !important; visibility: visible !important; }'
     ].join('\\n');
     document.head.appendChild(style);
 
