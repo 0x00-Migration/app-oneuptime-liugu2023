@@ -20,7 +20,7 @@ function errorResult(err, call) {
 }
 
 async function waitUntilReady(call) {
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 600; i++) {
     if (call && call.signal && call.signal.aborted) {
       const err = new Error("Action cancelled");
       err.code = "cancelled";

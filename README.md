@@ -166,7 +166,7 @@ acdev build
   - 启动页使用 `<main aria-live="polite">` 与 `role="alert"` 明确以文字展示各服务启动状态与错误原因。
   - `adapter/desktop-bar.ts` 通过节流的 `MutationObserver` 自动为 OneUptime 原页面中缺失可读文字与 `aria-label` 的纯图标按钮及无标签表单输入框补齐语义标签（从 `title`、`placeholder`、`data-testid`、`name` 或 `<svg><title>` 提取），并接管同源 `_blank` 状态页链接为同窗口跳转，使总管 AI 仅靠语义元素即可顺序完成注册登录、建监控、触发故障与查看状态页全流程。
 - **总管能调用（`acde.config.jsonc` `actions` + `acde:actions`）**：
-  - 应用在 `acde.config.jsonc` 的 `actions` 中声明了 **6 个功能**（全部标注 `longRunning: true` 以完整兼容冷启动等待；覆盖核心功能清单的注册登录、HTTP 监控创建、失败自动建故障演练、状态页创建与监控挂载、实时巡检报告与即时 HTTP 探测），并由所有页面及启动页 `<head>` 中加载的本地静态模块 `/acde-actions-bridge.js`（`public/acde-actions-bridge.js`）通过 `acde:actions` 注册对应处理函数（支持最长 240s 冷启动等待、`call.signal` 取消并返回 `cancelled`、`call.progress` 进度汇报、严格入参校验及 `{ ok: true, output }` / `{ error: { code, message } }` 规范返回）：
+  - 应用在 `acde.config.jsonc` 的 `actions` 中声明了 **6 个功能**（全部标注 `longRunning: true` 以完整兼容冷启动等待；覆盖核心功能清单的注册登录、HTTP 监控创建、失败自动建故障演练、状态页创建与监控挂载、实时巡检报告与即时 HTTP 探测），并由所有页面及启动页 `<head>` 中加载的本地静态模块 `/acde-actions-bridge.js`（`public/acde-actions-bridge.js`）通过 `acde:actions` 注册对应处理函数（支持最长 600s 冷启动等待、`call.signal` 取消并返回 `cancelled`、`call.progress` 进度汇报、严格入参校验及 `{ ok: true, output }` / `{ error: { code, message } }` 规范返回）：
     1. **`register_or_login`**（`longRunning: true`）：注册新账号或使用已有账号登录并写入同源会话 Cookie（参数：`email`、`password`、`name?`、`companyName?`、`mode?`、`navigateToDashboard?`）。
        - 示例自然语言调用：*“帮我用 admin@example.com 和密码 TestPassword123! 注册并登录 OneUptime。”*
     2. **`create_http_monitor`**（`longRunning: true`）：新建 HTTP(API) 监控并默认开启失败自动建故障（参数：`name`、`url?`、`method?`、`projectId?`、`monitoringInterval?`、`createIncidentOnFailure?`；留空 `url` 自动使用内置测试接口，留空 `projectId` 自动选用或创建默认项目）。

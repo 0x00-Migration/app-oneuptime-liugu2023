@@ -762,7 +762,7 @@ export async function startOneUptimeApp(
 
   await waitForHttpOk(
     `http://127.0.0.1:${ports.app}/status/ready`,
-    240_000,
+    600_000,
     sup.isShuttingDown,
     () => {
       if (exitedEarly !== null) {
