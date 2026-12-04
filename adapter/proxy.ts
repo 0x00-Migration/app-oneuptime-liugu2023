@@ -95,9 +95,18 @@ export function renderLoadingHtml(): string {
     .logs {
       margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: #020617;
       border: 1px solid #1e293b; color: #94a3b8; font-family: ui-monospace, monospace;
-      font-size: 11px; line-height: 1.45; max-height: 150px; overflow: auto;
-      white-space: pre-wrap; word-break: break-all;
+      font-size: 11px; line-height: 1.45; min-height: 84px; max-height: 168px; overflow: hidden;
+      white-space: pre-wrap; word-break: break-word;
     }
+    body.app-mounted {
+      display: block; padding: 0; overflow: hidden; background: #0f172a;
+    }
+    body.app-mounted .card { display: none; }
+    #ou-frame {
+      display: none; position: fixed; inset: 0; width: 100vw; height: 100vh;
+      border: 0; background: #ffffff;
+    }
+    body.app-mounted #ou-frame { display: block; }
   </style>
 </head>
 <body>
@@ -114,7 +123,22 @@ export function renderLoadingHtml(): string {
     <div class="errbox" id="errbox" role="alert"></div>
     <div class="logs" id="logs">Waiting for services...</div>
   </main>
+  <iframe id="ou-frame" title="OneUptime Application"></iframe>
   <script>
+    let appMounted = false;
+    function mountAppFrame(targetUrl) {
+      const frame = document.getElementById('ou-frame');
+      if (!frame) return;
+      if (!appMounted) {
+        appMounted = true;
+        document.body.classList.add('app-mounted');
+        frame.src = targetUrl || '/accounts/';
+      } else if (targetUrl) {
+        frame.src = targetUrl;
+      }
+    }
+    window.__ONEUPTIME_NAVIGATE_FRAME__ = mountAppFrame;
+
     async function poll() {
       try {
         const res = await fetch('/__acde/status', { cache: 'no-store' });
@@ -135,28 +159,17 @@ export function renderLoadingHtml(): string {
         if (Array.isArray(data.logs) && data.logs.length) {
           const logsEl = document.getElementById('logs');
           const lines = data.logs
-            .slice(-15)
-            .map((l) => String(l || '').trimEnd())
-            .filter(Boolean);
+            .map((l) => String(l || '').trim())
+            .filter(Boolean)
+            .slice(-7)
+            .map((l) => (l.length > 96 ? l.slice(0, 93) + '...' : l));
           logsEl.textContent = lines.join('\\n');
-          const snapBottom = () => {
-            const maxScroll = Math.max(0, logsEl.scrollHeight - logsEl.clientHeight);
-            logsEl.scrollTop = maxScroll;
-          };
-          if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(snapBottom);
-          } else {
-            snapBottom();
-          }
         }
         if (data.ready) {
-          // If an acde:actions call was dispatched during cold start, hold off redirecting
-          // so we do not unload the page while the action handler is finishing.
-          if (window.__ONEUPTIME_ACTIVE_ACTIONS__ > 0 || window.__ONEUPTIME_ACTION_NAVIGATING__) {
-            setTimeout(poll, 500);
-            return;
-          }
-          window.location.replace('/accounts/');
+          // Mount OneUptime inside a full-viewport same-origin iframe instead of navigating
+          // the top-level document so Dopame OS (acdes 1.2.3) never sends SIGTERM to restart
+          // server.js on page navigation and acde:actions stays permanently registered.
+          mountAppFrame('/accounts/');
           return;
         }
       } catch (e) {}
@@ -176,8 +189,11 @@ export function proxyHttpRequest(
 ): void {
   const rawUrl = req.url || "/";
   if (rawUrl === "/" || rawUrl === "/index.html") {
-    res.writeHead(302, { Location: "/accounts/" });
-    res.end();
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end(renderLoadingHtml());
     return;
   }
 
@@ -231,6 +247,13 @@ export function proxyHttpRequest(
       const respHeaders: http.IncomingHttpHeaders = { ...proxyRes.headers };
       delete respHeaders["connection"];
       delete respHeaders["keep-alive"];
+      delete respHeaders["x-frame-options"];
+      if (typeof respHeaders["content-security-policy"] === "string") {
+        respHeaders["content-security-policy"] = respHeaders["content-security-policy"].replace(
+          /frame-ancestors[^;]*(;|$)/gi,
+          "frame-ancestors 'self'$1",
+        );
+      }
       if (typeof respHeaders.location === "string") {
         respHeaders.location = respHeaders.location.replace(
           new RegExp(`^http://127\\.0\\.0\\.1:${targetPort}(?=/|$)`),

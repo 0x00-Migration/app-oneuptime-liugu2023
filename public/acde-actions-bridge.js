@@ -74,7 +74,25 @@ async function callBackendJson(path, options, call) {
   return { ok: res.ok, status: res.status, json, text };
 }
 
-if (!window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ && actions && typeof actions.handle === "function") {
+function navigateApp(targetPath) {
+  if (typeof window.__ONEUPTIME_NAVIGATE_FRAME__ === "function") {
+    window.__ONEUPTIME_NAVIGATE_FRAME__(targetPath);
+    return;
+  }
+  const frame = document.getElementById("ou-frame");
+  if (frame && frame.tagName === "IFRAME") {
+    frame.src = targetPath;
+    return;
+  }
+  window.location.href = targetPath;
+}
+
+if (
+  window === window.top &&
+  !window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ &&
+  actions &&
+  typeof actions.handle === "function"
+) {
   window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ = true;
   window.__ONEUPTIME_ACTIVE_ACTIONS__ = 0;
 
@@ -171,7 +189,7 @@ if (!window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ && actions && typeof actions.h
       if (args.navigateToDashboard !== false) {
         window.__ONEUPTIME_ACTION_NAVIGATING__ = true;
         setTimeout(() => {
-          window.location.href = "/dashboard/";
+          navigateApp("/dashboard/");
         }, 80);
       }
       return { ok: true, output: { email, action: performed, loggedIn: true } };
@@ -277,7 +295,7 @@ if (!window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ && actions && typeof actions.h
       if (args.openInWindow === true && r.json.path) {
         window.__ONEUPTIME_ACTION_NAVIGATING__ = true;
         setTimeout(() => {
-          window.location.href = r.json.path;
+          navigateApp(r.json.path);
         }, 80);
       }
       return { ok: true, output: r.json };

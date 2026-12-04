@@ -22,6 +22,7 @@ import {
   resolveAppDirectories,
   resolveIpcSocketDir,
   sendJson,
+  setGatewayLogFile,
   waitForHttpOk,
 } from "./adapter/process-utils";
 import { proxyHttpRequest, proxyUpgrade, renderLoadingHtml } from "./adapter/proxy";
@@ -86,13 +87,14 @@ const supervisor = {
 
 async function bootStack(): Promise<void> {
   try {
+    const logsDir = path.join(DATA_ROOT, "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    setGatewayLogFile(path.join(logsDir, "gateway.log"));
     pushLog(
       state,
       "boot",
       `Storage resolved: data=${DATA_ROOT} (${APP_DIRS.dataFsType}) | runtime=${RUNTIME_ROOT} (${APP_DIRS.runtimeFsType})`,
     );
-    const logsDir = path.join(DATA_ROOT, "logs");
-    fs.mkdirSync(logsDir, { recursive: true });
 
     const secrets = loadOrCreateSecrets(DATA_ROOT);
     const ipcSockDir = resolveIpcSocketDir(DATA_ROOT);
@@ -341,11 +343,24 @@ server.listen(LISTEN_PORT, () => {
 
 for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
   process.on(sig, () => {
+    pushLog(state, "boot", `Gateway received signal ${sig}`);
     void shutdownAll().finally(() => {
       server.close(() => process.exit(0));
       setTimeout(() => process.exit(0), 300).unref();
     });
   });
 }
+
+process.on("uncaughtException", (err) => {
+  pushLog(state, "boot", `Uncaught exception: ${err instanceof Error ? err.stack || err.message : String(err)}`);
+});
+
+process.on("unhandledRejection", (reason) => {
+  pushLog(
+    state,
+    "boot",
+    `Unhandled rejection: ${reason instanceof Error ? reason.stack || reason.message : String(reason)}`,
+  );
+});
 
 void bootStack();

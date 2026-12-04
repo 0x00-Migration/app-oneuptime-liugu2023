@@ -11,6 +11,12 @@ const MAX_LOG_LINES = 160;
 const MAX_LINE_CHARS = 400;
 const LINUX_UNIX_SOCKET_MAX_BYTES = 104;
 
+let gatewayLogPath: string | null = null;
+
+export function setGatewayLogFile(filePath: string): void {
+  gatewayLogPath = filePath;
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -24,6 +30,16 @@ export function pushLog(state: StackState, tag: string, line: string): void {
     state.logs.splice(0, state.logs.length - MAX_LOG_LINES);
   }
   console.log(entry);
+  if (gatewayLogPath && (tag === "boot" || tag === "proxy" || tag === "probe" || tag === "test-endpoint")) {
+    try {
+      fs.appendFileSync(
+        gatewayLogPath,
+        `${new Date().toISOString()} [pid=${process.pid}] ${entry}\n`,
+      );
+    } catch {
+      // ignore log write errors
+    }
+  }
 }
 
 export function attachLogs(
