@@ -117,8 +117,15 @@ export const DESKTOP_BAR_JS = `(function () {
       '#acde-oneuptime-modal button.primary { background: #0284c7; border-color: #0369a1; }',
       '#acde-oneuptime-modal button.danger { background: #b91c1c; border-color: #991b1b; }',
       '#acde-oneuptime-modal button.ok { background: #15803d; border-color: #166534; }',
+      '#acde-oneuptime-modal button.active-mode { outline: 2px solid #38bdf8; outline-offset: 2px; box-shadow: 0 0 0 3px rgba(56,189,248,0.25); }',
+      '#acde-oneuptime-modal .ou-toast { margin-top: 10px; padding: 8px 12px; border-radius: 6px; font-size: 12px; display: none; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; }',
+      '#acde-oneuptime-modal .ou-toast.show { display: block; }',
+      '#acde-oneuptime-modal .ou-toast.ok { background: #052e16; border-color: #166534; color: #bbf7d0; }',
+      '#acde-oneuptime-modal .ou-toast.err { background: #450a0a; border-color: #991b1b; color: #fecaca; }',
       '#acde-oneuptime-modal pre { margin: 12px 0 0; padding: 12px; border-radius: 8px; background: #020617; border: 1px solid #1e293b; color: #cbd5e1; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; }',
-      '#acde-oneuptime-modal .ou-status { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: #1e293b; font-size: 12px; }'
+      '#acde-oneuptime-modal .ou-status { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: #1e293b; font-size: 12px; }',
+      '[data-testid="navbar-menu-backdrop"] { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: rgba(15, 23, 42, 0.55) !important; }',
+      '[data-testid="navbar-menu-panel"] { position: fixed !important; top: 56px !important; left: 50% !important; transform: translateX(-50%) !important; margin: 0 !important; width: min(860px, calc(100vw - 48px)) !important; max-width: 860px !important; max-height: calc(100vh - 88px) !important; overflow-y: auto !important; opacity: 1 !important; z-index: 2147483500 !important; }'
     ].join('\\n');
     document.head.appendChild(style);
 
@@ -129,6 +136,7 @@ export const DESKTOP_BAR_JS = `(function () {
     header.innerHTML = [
       '<span class="ou-brand">OneUptime</span>',
       '<button type="button" id="ou-btn-back" aria-label="Go Back">Back</button>',
+      '<button type="button" id="ou-btn-refresh" aria-label="Refresh Current View">Refresh</button>',
       '<a href="/dashboard" id="ou-link-dashboard" aria-label="Open Dashboard">Dashboard</a>',
       '<button type="button" id="ou-btn-open-link" aria-label="Open Internal or Shared Link">Open Link</button>',
       '<span class="ou-spacer"></span>',
@@ -208,6 +216,15 @@ export const DESKTOP_BAR_JS = `(function () {
       }
     };
 
+    document.getElementById('ou-btn-refresh').onclick = function () {
+      var cur = window.location.pathname + window.location.search + window.location.hash;
+      if (typeof window.__ONEUPTIME_SOFT_NAVIGATE__ === 'function') {
+        window.__ONEUPTIME_SOFT_NAVIGATE__(cur || '/dashboard', { replace: true });
+      } else {
+        window.location.reload();
+      }
+    };
+
     // 0. Open internal / shared link (replaces browser address bar for status pages & short links)
     document.getElementById('ou-btn-open-link').onclick = function () {
       openModal(
@@ -256,29 +273,61 @@ export const DESKTOP_BAR_JS = `(function () {
         '<label for="ou-te-url">Test Endpoint URL</label>' +
         '<input id="ou-te-url" type="text" readonly value="Loading..." />' +
         '<div class="ou-status" id="ou-te-status" aria-live="polite">Loading status...</div>' +
+        '<div class="ou-toast" id="ou-te-toast" aria-live="polite"></div>' +
         '<div class="ou-row">' +
           '<button type="button" class="ok" id="ou-te-200">Set Healthy (200 OK)</button>' +
           '<button type="button" class="danger" id="ou-te-500">Simulate Failure (500 Error)</button>' +
           '<button type="button" class="danger" id="ou-te-503">Simulate Outage (503)</button>' +
           '<button type="button" id="ou-te-slow">Simulate Slow (3000ms)</button>' +
           '<button type="button" id="ou-te-reset">Reset Hit Counter</button>' +
+          '<button type="button" class="primary" id="ou-te-verify">Test Now</button>' +
           '<button type="button" class="primary" id="ou-te-copy">Copy URL</button>' +
         '</div>'
       );
 
+      function showToast(text, kind) {
+        var toast = document.getElementById('ou-te-toast');
+        if (!toast) return;
+        toast.textContent = text;
+        toast.className = 'ou-toast show' + (kind ? ' ' + kind : '');
+      }
+
+      function highlightActiveMode(d) {
+        var ids = ['ou-te-200', 'ou-te-500', 'ou-te-503', 'ou-te-slow'];
+        ids.forEach(function (id) {
+          var el = document.getElementById(id);
+          if (el) el.classList.remove('active-mode');
+        });
+        var activeId = null;
+        if (d.statusCode === 200 && d.delayMs >= 1000) activeId = 'ou-te-slow';
+        else if (d.statusCode === 200) activeId = 'ou-te-200';
+        else if (d.statusCode === 500) activeId = 'ou-te-500';
+        else if (d.statusCode === 503) activeId = 'ou-te-503';
+        if (activeId) {
+          var activeEl = document.getElementById(activeId);
+          if (activeEl) activeEl.classList.add('active-mode');
+        }
+      }
+
       async function loadState() {
         var r = await fetch('/__acde/test-endpoint', { cache: 'no-store' });
         var d = await r.json();
-        document.getElementById('ou-te-url').value = d.url || '';
-        document.getElementById('ou-te-status').textContent =
-          'Mode: HTTP ' + d.statusCode +
-          (d.delayMs ? ' (delay ' + d.delayMs + 'ms)' : '') +
-          ' | Probe Hits: ' + d.hits +
-          (d.lastHitAt ? ' | Last Hit: ' + d.lastHitAt : ' | No probe hits yet');
+        var urlEl = document.getElementById('ou-te-url');
+        var stEl = document.getElementById('ou-te-status');
+        if (urlEl) urlEl.value = d.url || '';
+        if (stEl) {
+          stEl.textContent =
+            'Mode: HTTP ' + d.statusCode +
+            (d.delayMs ? ' (delay ' + d.delayMs + 'ms)' : '') +
+            ' | Probe Hits: ' + d.hits +
+            (d.lastHitAt ? ' | Last Hit: ' + d.lastHitAt : ' | No probe hits yet');
+        }
+        highlightActiveMode(d);
         refreshTestEndpointBadge();
+        return d;
       }
 
-      async function updateMode(patch) {
+      async function updateMode(patch, label) {
         try {
           var r = await fetch('/__acde/test-endpoint', {
             method: 'POST',
@@ -286,30 +335,62 @@ export const DESKTOP_BAR_JS = `(function () {
             body: JSON.stringify(patch)
           });
           if (!r.ok) {
-            document.getElementById('ou-te-status').textContent = 'Update failed: HTTP ' + r.status;
+            showToast('Switch failed: HTTP ' + r.status, 'err');
             return;
           }
-          await loadState();
+          var d = await loadState();
+          var isErr = d.statusCode >= 400;
+          if (patch.resetHits) {
+            showToast('Hit counter reset to 0.', 'ok');
+          } else {
+            showToast(
+              'Switched to ' + label + ' (HTTP ' + d.statusCode + (d.delayMs ? ' +' + d.delayMs + 'ms' : '') + '). ' +
+              (isErr
+                ? 'Next scheduled monitor check (up to 60s for * * * * *) will mark the monitor Offline and open an Incident.'
+                : 'Next scheduled monitor check will mark the monitor Operational.'),
+              isErr ? 'err' : 'ok'
+            );
+          }
         } catch (e) {
-          document.getElementById('ou-te-status').textContent = 'Update failed: ' + e.message;
+          showToast('Update failed: ' + e.message, 'err');
         }
       }
 
-      await loadState();
-      document.getElementById('ou-te-200').onclick = function () { updateMode({ statusCode: 200, delayMs: 0 }); };
-      document.getElementById('ou-te-500').onclick = function () { updateMode({ statusCode: 500, delayMs: 0 }); };
-      document.getElementById('ou-te-503').onclick = function () { updateMode({ statusCode: 503, delayMs: 0 }); };
-      document.getElementById('ou-te-slow').onclick = function () { updateMode({ statusCode: 200, delayMs: 3000 }); };
-      document.getElementById('ou-te-reset').onclick = function () { updateMode({ resetHits: true }); };
+      document.getElementById('ou-te-200').onclick = function () { updateMode({ statusCode: 200, delayMs: 0 }, 'Healthy 200 OK'); };
+      document.getElementById('ou-te-500').onclick = function () { updateMode({ statusCode: 500, delayMs: 0 }, 'Failure 500 Error'); };
+      document.getElementById('ou-te-503').onclick = function () { updateMode({ statusCode: 503, delayMs: 0 }, 'Outage 503'); };
+      document.getElementById('ou-te-slow').onclick = function () { updateMode({ statusCode: 200, delayMs: 3000 }, 'Slow 3000ms'); };
+      document.getElementById('ou-te-reset').onclick = function () { updateMode({ resetHits: true }, 'Reset'); };
+      document.getElementById('ou-te-verify').onclick = async function () {
+        var urlVal = (document.getElementById('ou-te-url') || {}).value || '';
+        if (!urlVal) return;
+        showToast('Sending live HTTP GET to ' + urlVal + '...', '');
+        try {
+          var r = await fetch('/__acde/quick-probe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: urlVal, method: 'GET' })
+          });
+          var d = await r.json();
+          await loadState();
+          showToast(
+            'Live check result: HTTP ' + d.statusCode + ' ' + (d.statusText || '') + ' (' + d.durationMs + ' ms)',
+            d.statusCode >= 400 ? 'err' : 'ok'
+          );
+        } catch (e) {
+          showToast('Live check failed: ' + e.message, 'err');
+        }
+      };
       document.getElementById('ou-te-copy').onclick = function () {
         var urlInput = document.getElementById('ou-te-url');
         if (navigator.clipboard && urlInput.value) {
           navigator.clipboard.writeText(urlInput.value).catch(function () {});
         }
         urlInput.select();
-        var st = document.getElementById('ou-te-status');
-        st.textContent = st.textContent.replace(/ \\| URL copied$/, '') + ' | URL copied';
+        showToast('Copied Test Endpoint URL: ' + urlInput.value, 'ok');
       };
+
+      await loadState();
     };
 
     // 2. New Feature: Instant HTTP Probe Tester
