@@ -138,7 +138,13 @@ export function renderLoadingHtml(): string {
           logsEl.scrollTop = logsEl.scrollHeight;
         }
         if (data.ready) {
-          window.location.replace('/accounts');
+          // If an acde:actions call was dispatched during cold start, hold off redirecting
+          // so we do not unload the page while the action handler is finishing.
+          if (window.__ONEUPTIME_ACTIVE_ACTIONS__ > 0 || window.__ONEUPTIME_ACTION_NAVIGATING__) {
+            setTimeout(poll, 500);
+            return;
+          }
+          window.location.replace('/accounts/');
           return;
         }
       } catch (e) {}
@@ -158,7 +164,7 @@ export function proxyHttpRequest(
 ): void {
   const rawUrl = req.url || "/";
   if (rawUrl === "/" || rawUrl === "/index.html") {
-    res.writeHead(302, { Location: "/accounts" });
+    res.writeHead(302, { Location: "/accounts/" });
     res.end();
     return;
   }
@@ -172,10 +178,24 @@ export function proxyHttpRequest(
 
   const targetPath = rewritePathForApp(rawUrl);
   const headers: http.OutgoingHttpHeaders = { ...req.headers };
+  delete headers["connection"];
+  delete headers["keep-alive"];
+  delete headers["proxy-connection"];
+  headers.connection = "close";
   headers.host = publicHost;
   headers["x-forwarded-host"] = publicHost;
   headers["x-forwarded-proto"] = "http";
   headers["x-real-ip"] = req.socket.remoteAddress || "127.0.0.1";
+
+  const noBody =
+    req.method === "GET" ||
+    req.method === "HEAD" ||
+    req.readableEnded ||
+    (req.headers["content-length"] === "0" && !req.headers["transfer-encoding"]);
+  if (noBody) {
+    delete headers["content-length"];
+    delete headers["transfer-encoding"];
+  }
 
   const wantsHtml =
     req.method === "GET" &&
@@ -192,9 +212,13 @@ export function proxyHttpRequest(
       path: targetPath,
       method: req.method,
       headers,
+      agent: false,
+      timeout: 30_000,
     },
     (proxyRes) => {
       const respHeaders: http.IncomingHttpHeaders = { ...proxyRes.headers };
+      delete respHeaders["connection"];
+      delete respHeaders["keep-alive"];
       if (typeof respHeaders.location === "string") {
         respHeaders.location = respHeaders.location.replace(
           new RegExp(`^http://127\\.0\\.0\\.1:${targetPort}(?=/|$)`),
@@ -223,8 +247,11 @@ export function proxyHttpRequest(
           let html = Buffer.concat(chunks).toString("utf8");
           const actionsTag = '<script type="module" src="/acde-actions-bridge.js"></script>';
           const barTag = '<script src="/__acde/desktop-bar.js" defer></script>';
-          // Register acde:actions in <head> before large React module bundles so handlers are ready immediately
-          if (html.includes("</head>")) {
+          // Inject acde:actions bridge at the VERY TOP of <head> (served locally from .acde/web/ by libacde)
+          // so action handlers register immediately without being blocked by upstream <script src=".../env.js"> tags.
+          if (/<head[^>]*>/i.test(html)) {
+            html = html.replace(/<head[^>]*>/i, (m) => `${m}\n  ${actionsTag}`);
+          } else if (html.includes("</head>")) {
             html = html.replace("</head>", `${actionsTag}</head>`);
           } else {
             html = actionsTag + html;
@@ -234,6 +261,7 @@ export function proxyHttpRequest(
             : html + barTag;
           const outBuf = Buffer.from(html, "utf8");
           delete respHeaders["content-length"];
+          delete respHeaders["transfer-encoding"];
           respHeaders["content-length"] = String(outBuf.length);
           res.writeHead(proxyRes.statusCode || 200, respHeaders);
           res.end(outBuf);
@@ -246,6 +274,9 @@ export function proxyHttpRequest(
     },
   );
 
+  proxyReq.on("timeout", () => {
+    proxyReq.destroy(new Error(`Upstream timeout for ${rawUrl}`));
+  });
   proxyReq.on("error", (err) => {
     pushLog(state, "proxy", `HTTP proxy error for ${rawUrl}: ${err.message}`);
     if (!res.headersSent) {
@@ -255,7 +286,11 @@ export function proxyHttpRequest(
   });
 
   req.on("aborted", () => proxyReq.destroy());
-  req.pipe(proxyReq);
+  if (noBody) {
+    proxyReq.end();
+  } else {
+    req.pipe(proxyReq);
+  }
 }
 
 export function proxyUpgrade(

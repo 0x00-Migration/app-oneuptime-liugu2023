@@ -196,7 +196,8 @@
       },
       "annotations": {
         "destructive": false
-      }
+      },
+      "longRunning": true
     },
     {
       "name": "get_observability_report",
@@ -223,7 +224,8 @@
         "readOnly": true,
         "destructive": false,
         "toolRisk": "readOnly"
-      }
+      },
+      "longRunning": true
     },
     {
       "name": "run_quick_probe",
@@ -257,7 +259,8 @@
         "readOnly": true,
         "destructive": false,
         "toolRisk": "readOnly"
-      }
+      },
+      "longRunning": true
     }
   ],
   "backend": {

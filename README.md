@@ -43,7 +43,7 @@
 | **Node.js 运行时** | `24.14.0`（Linux x64） | — | 仅携带 `bin/node`，用于确定性运行预编译的 OneUptime App 与 Probe。 |
 | **OneUptime App + Workers** | `18.2.1`（Community Edition） | **127.0.0.1 动态空闲端口**（`BIND_HOST=127.0.0.1`） | 单进程提供注册登录、CRUD API、前端页面（`Accounts`/`Dashboard`/`StatusPage`）、数据库自动迁移与后台任务队列，`HOST=acde.local`。 |
 | **OneUptime Probe** | `18.2.1` | **127.0.0.1 动态空闲端口**（`BIND_HOST=127.0.0.1`） | 自动注册为全局探针 `Local Probe`，开启内网与回环探测，关闭 Syslog/NetFlow/SNMP 固定端口监听。 |
-| **内置 HTTP 测试靶机** | 内置 Node 子进程 | **127.0.0.1 动态空闲端口** | 供应用内一键演练 HTTP 监控与故障模拟。 |
+| **内置 HTTP 测试靶机** | 内置 Node 子进程 | **127.0.0.1 持久化动态端口** | 供应用内一键演练 HTTP 监控与故障模拟；首次分配的端口会持久化在 `$ACDE_APP_DATA/secrets.json` 并在重启后优先复用，确保已建监控持续有效。 |
 
 - **外部入口**：ACDE 后端监听 `PORT=3000`（经 `acde-listen.js` 自动映射为 `$ACDE_APP_SOCKETS/3000.sock`），整棵进程树零 `0.0.0.0` / `::` 监听端口。
 
@@ -58,7 +58,7 @@
 ### 1. 目标系统与环境要求
 
 - **目标评测与运行系统**：**Dopame OS 1.2.3 稳定版**（Linux `x86_64`，运行时零额外系统依赖，随包压缩包全部采用 `.tar.gz`，仅依赖基础 `tar`）。
-- **构建阶段依赖**：Bun `>= 1.4`、`acdev`（已固定为 `1.2.3`）、`curl`、`tar`、`xz`、`gcc`、`make`、`python3`（仅构建随包二进制时需要，运行时完全离线自包含）。
+- **构建阶段依赖**：Bun `>= 1.4`、`acdev`（已固定为 `1.2.3`）、`git`、`curl`、`tar`、`xz`、`gcc`、`make`、`python3`（仅构建随包二进制与应用包时需要，运行时完全离线自包含）。
 
 ### 2. 构建与打包
 
@@ -106,8 +106,8 @@ acdev build
 
 ### 4. 启动耗时与数据持久化说明
 
-- **首次启动**：需要解压随包压缩包、初始化 PostgreSQL 数据目录并执行全套 PostgreSQL Schema 迁移与 ClickHouse 分析表/物化视图创建，约需 **1–2 分钟**。期间应用窗口会展示实时启动进度页（自动轮询 `/__acde/status` 显示 5 项服务状态，不会白屏），就绪后自动跳转到 `/accounts/register`。
-- **关闭再打开（数据不丢）**：所有数据（PostgreSQL 数据库、Redis AOF、ClickHouse 数据表、随机生成的加密与探针密钥 `secrets.json`、解压缓存）一律保存在 `$ACDE_APP_DATA` 中。关闭窗口退出后重新打开应用，无需重新解压和迁移，约 **30–60 秒** 就绪，原账号、项目、监控、故障、值班策略与状态页全部保留。
+- **首次启动**：需要解压随包压缩包、初始化 PostgreSQL 数据目录并执行全套 PostgreSQL Schema 迁移与 ClickHouse 分析表/物化视图创建，约需 **1–2 分钟**。期间应用窗口会展示实时启动进度页（自动轮询 `/__acde/status` 显示 5 项服务状态，不会白屏），就绪后自动跳转至 `/accounts` 账号页（点击 **Sign up.** 进入 `/accounts/register` 注册，已有会话时自动进入 `/dashboard`）。
+- **关闭再打开（数据不丢）**：所有数据（PostgreSQL 数据库、Redis AOF、ClickHouse 数据表、随机生成的加密/探针密钥与测试靶机端口 `secrets.json`、解压缓存）一律保存在 `$ACDE_APP_DATA` 中。关闭窗口退出后重新打开应用，无需重新解压和迁移，约 **30–60 秒** 就绪，原账号、项目、监控（包括指向内置测试接口的监控）、故障、值班策略与状态页全部保留。
 
 ### 5. 与原项目的差异及已知限制
 
@@ -120,7 +120,7 @@ acdev build
 
 ## 核心功能怎么验
 
-启动应用后，首次打开会显示随包服务启动进度页，待 5 个服务全部变为 `ready` 后自动跳转至 `/accounts/register`（也可通过自动化脚本 `node scripts/e2e-verify.cjs <3000.sock> <extracted-oneuptime-dir>` 一键验证全流程）：
+启动应用后，首次打开会显示随包服务启动进度页，待 5 个服务全部变为 `ready` 后自动跳转至 `/accounts` 账号页（点击 **Sign up.** 进入 `/accounts/register` 注册；也可通过自动化脚本 `node scripts/e2e-verify.cjs <3000.sock> <extracted-oneuptime-dir>` 一键验证全流程）：
 
 1. **注册登录**
    - 操作步骤：在 `/accounts/register` 填写邮箱、密码、姓名与公司名并提交注册 → 退出后在 `/accounts/login` 用同一账号重新登录。
@@ -163,20 +163,20 @@ acdev build
 - **总管能操作**：
   - 顶栏与全部内置功能面板均采用原生语义化标签（`<header role="banner" aria-label="OneUptime Desktop Navigation">`、`<button>`、`<a href>`、`<label for>`、`<input>`、`<select>`、`role="dialog" aria-modal="true" aria-labelledby`、`aria-live="polite"` 状态文案），所有按钮与输入框均有明确可读名称，无 `div` 模拟按钮。
   - 启动页使用 `<main aria-live="polite">` 与 `role="alert"` 明确以文字展示各服务启动状态与错误原因。
-  - `adapter/desktop-bar.ts` 通过 `MutationObserver` 自动为 OneUptime 原页面中缺失可读文字与 `aria-label` 的纯图标按钮补齐语义标签（从 `title`、`data-testid`、`name` 或 `<svg><title>` 提取），并接管同源 `_blank` 状态页链接为同窗口跳转，使总管 AI 仅靠语义元素即可顺序完成注册登录、建监控、触发故障与查看状态页全流程。
+  - `adapter/desktop-bar.ts` 通过节流的 `MutationObserver` 自动为 OneUptime 原页面中缺失可读文字与 `aria-label` 的纯图标按钮及无标签表单输入框补齐语义标签（从 `title`、`placeholder`、`data-testid`、`name` 或 `<svg><title>` 提取），并接管同源 `_blank` 状态页链接为同窗口跳转，使总管 AI 仅靠语义元素即可顺序完成注册登录、建监控、触发故障与查看状态页全流程。
 - **总管能调用（`acde.config.jsonc` `actions` + `acde:actions`）**：
-  - 应用在 `acde.config.jsonc` 的 `actions` 中声明了 **6 个功能**（完整覆盖核心功能清单的注册登录、HTTP 监控创建、失败自动建故障演练、状态页创建与监控挂载、实时巡检报告与即时 HTTP 探测），并由所有页面及启动页 `<head>` 中加载的本地静态模块 `/acde-actions-bridge.js`（`public/acde-actions-bridge.js`）通过 `acde:actions` 注册对应处理函数（支持冷启动等待、`call.signal` 取消、`call.progress` 进度汇报、`longRunning: true` 标注、严格入参校验及 `{ ok: true, output }` / `{ error: { code, message } }` 规范返回）：
+  - 应用在 `acde.config.jsonc` 的 `actions` 中声明了 **6 个功能**（全部标注 `longRunning: true` 以完整兼容冷启动等待；覆盖核心功能清单的注册登录、HTTP 监控创建、失败自动建故障演练、状态页创建与监控挂载、实时巡检报告与即时 HTTP 探测），并由所有页面及启动页 `<head>` 中加载的本地静态模块 `/acde-actions-bridge.js`（`public/acde-actions-bridge.js`）通过 `acde:actions` 注册对应处理函数（支持最长 240s 冷启动等待、`call.signal` 取消并返回 `cancelled`、`call.progress` 进度汇报、严格入参校验及 `{ ok: true, output }` / `{ error: { code, message } }` 规范返回）：
     1. **`register_or_login`**（`longRunning: true`）：注册新账号或使用已有账号登录并写入同源会话 Cookie（参数：`email`、`password`、`name?`、`companyName?`、`mode?`、`navigateToDashboard?`）。
        - 示例自然语言调用：*“帮我用 admin@example.com 和密码 TestPassword123! 注册并登录 OneUptime。”*
     2. **`create_http_monitor`**（`longRunning: true`）：新建 HTTP(API) 监控并默认开启失败自动建故障（参数：`name`、`url?`、`method?`、`projectId?`、`monitoringInterval?`、`createIncidentOnFailure?`；留空 `url` 自动使用内置测试接口，留空 `projectId` 自动选用或创建默认项目）。
        - 示例自然语言调用：*“帮我给内置测试接口创建一个名为 Local API Health 的 HTTP 监控，监控失败时自动建故障。”*
     3. **`create_status_page`**（`longRunning: true`）：新建状态页并自动挂载指定监控或项目全部监控（参数：`name`、`description?`、`projectId?`、`monitorIds?`、`isPublic?`、`openInWindow?`；返回 `statusPageId`、`/status-page/<id>` 路径和已挂载监控数）。
        - 示例自然语言调用：*“帮我建一个名为 Main Status Page 的公开状态页，把项目里的监控都放上去并打开它。”*
-    4. **`set_test_endpoint_mode`**：控制内置本地 HTTP 测试接口响应状态码与延迟（参数：`statusCode`、`delayMs?`、`resetHits?`；可一键切为 `500` 模拟接口故障触发自动建故障，或切回 `200` 恢复）。
+    4. **`set_test_endpoint_mode`**（`longRunning: true`）：控制内置本地 HTTP 测试接口响应状态码与延迟（参数：`statusCode`、`delayMs?`、`resetHits?`；可一键切为 `500` 模拟接口故障触发自动建故障，或切回 `200` 恢复）。
        - 示例自然语言调用：*“把 OneUptime 的内置测试接口状态码改成 500 来模拟接口故障。”*
-    5. **`get_observability_report`**（只读 `readOnly`）：查询项目、监控最新状态、自动创建的故障列表、状态页列表与 Markdown/JSON 运维简报（参数：`projectId?`）。
+    5. **`get_observability_report`**（只读 `readOnly`、`longRunning: true`）：查询项目、监控最新状态、自动创建的故障列表、状态页列表与 Markdown/JSON 运维简报（参数：`projectId?`）。
        - 示例自然语言调用：*“查看当前 OneUptime 的监控状态、故障列表和状态页汇总报告。”*
-    6. **`run_quick_probe`**（只读 `readOnly`）：对目标 HTTP/HTTPS 接口发起即时探测，返回状态码、延迟（ms）、响应头与响应体预览（参数：`url?`、`method?`）。
+    6. **`run_quick_probe`**（只读 `readOnly`、`longRunning: true`）：对目标 HTTP/HTTPS 接口发起即时探测，返回状态码、延迟（ms）、响应头与响应体预览（参数：`url?`、`method?`）。
        - 示例自然语言调用：*“立即探测一下内置测试接口当前的 HTTP 状态码和响应延迟。”*
   - 本地调试示例（`acdev 1.2.3`）：
     ```bash

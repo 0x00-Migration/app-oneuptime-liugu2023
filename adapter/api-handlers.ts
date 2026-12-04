@@ -54,7 +54,14 @@ export function internalAppRequest(
       reqHeaders["Content-Length"] = Buffer.byteLength(payload);
     }
     const req = http.request(
-      { hostname: "127.0.0.1", port: targetPort, path: reqPath, method, headers: reqHeaders },
+      {
+        hostname: "127.0.0.1",
+        port: targetPort,
+        path: reqPath,
+        method,
+        headers: { ...reqHeaders, Connection: "close" },
+        agent: false,
+      },
       (res) => {
         let data = "";
         res.on("data", (d: Buffer) => (data += d.toString("utf8")));
@@ -161,7 +168,8 @@ export function handleTestEndpointProxy(
       port: state.testEndpointPort,
       path: "/__control",
       method: req.method,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Connection: "close" },
+      agent: false,
     },
     (upRes) => {
       res.writeHead(upRes.statusCode || 200, {
@@ -172,7 +180,16 @@ export function handleTestEndpointProxy(
     },
   );
   proxy.on("error", (err) => sendJson(res, 502, { error: err.message }));
-  req.pipe(proxy);
+  if (
+    req.method === "GET" ||
+    req.method === "HEAD" ||
+    req.readableEnded ||
+    (req.headers["content-length"] === "0" && !req.headers["transfer-encoding"])
+  ) {
+    proxy.end();
+  } else {
+    req.pipe(proxy);
+  }
 }
 
 export async function handleQuickProbe(

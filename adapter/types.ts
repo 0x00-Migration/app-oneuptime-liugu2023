@@ -18,6 +18,7 @@ export interface Secrets {
   chPassword: string;
   registerProbeKey: string;
   probeKey: string;
+  testEndpointPort?: number;
 }
 
 export interface Ports {

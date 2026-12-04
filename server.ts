@@ -16,9 +16,11 @@ import { DESKTOP_BAR_JS } from "./adapter/desktop-bar";
 import {
   allocateFreePorts,
   loadOrCreateSecrets,
+  persistTestEndpointPort,
   pushLog,
   resolveIpcSocketDir,
   sendJson,
+  waitForHttpOk,
 } from "./adapter/process-utils";
 import { proxyHttpRequest, proxyUpgrade, renderLoadingHtml } from "./adapter/proxy";
 import {
@@ -87,7 +89,8 @@ async function bootStack(): Promise<void> {
     state.runtimeOneuptimeDir = runtime.oneuptimeDir;
 
     state.phase = "allocating local loopback ports";
-    const ports = await allocateFreePorts(runtime.nodeBin);
+    const ports = await allocateFreePorts(runtime.nodeBin, secrets.testEndpointPort);
+    persistTestEndpointPort(DATA_ROOT, secrets, ports.testEndpoint);
     state.ports = ports;
     pushLog(state, "boot", `IPC socket dir: ${ipcSockDir} | internal ports: ${JSON.stringify(ports)}`);
 
@@ -132,6 +135,29 @@ async function bootStack(): Promise<void> {
       state,
       supervisor,
     );
+
+    state.phase = "warming up web interface";
+    // After Probe registers and fires its initial poll, OneUptime App's single Node process
+    // can briefly pause for ~3-5s on warm restarts (JIT + initial worker tick). Wait until
+    // App serves fast consecutive responses (<500ms) so transitioning off the loading page
+    // lands instantaneously with zero blank screen and zero acde:actions registration gap.
+    let consecutiveFast = 0;
+    for (let attempt = 0; attempt < 20 && !supervisor.isShuttingDown(); attempt++) {
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 2000 : 1500));
+      const t0 = Date.now();
+      await waitForHttpOk(
+        `http://127.0.0.1:${ports.app}/accounts/env.js`,
+        30_000,
+        supervisor.isShuttingDown,
+      );
+      const dt = Date.now() - t0;
+      if (dt < 500) {
+        consecutiveFast++;
+        if (consecutiveFast >= 2) break;
+      } else {
+        consecutiveFast = 0;
+      }
+    }
 
     state.phase = "ready";
     state.ready = true;

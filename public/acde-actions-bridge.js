@@ -3,10 +3,28 @@
 // libacde requires ES modules (<script type="module">) to be local static files under .acde/web/.
 import { actions } from "acde:actions";
 
+function isAbortError(err, call) {
+  return Boolean(
+    (call && call.signal && call.signal.aborted) ||
+      (err && (err.name === "AbortError" || err.code === "cancelled")),
+  );
+}
+
+function errorResult(err, call) {
+  if (isAbortError(err, call)) {
+    return { error: { code: "cancelled", message: "Action cancelled" } };
+  }
+  return {
+    error: { code: "failed", message: err instanceof Error ? err.message : String(err) },
+  };
+}
+
 async function waitUntilReady(call) {
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 240; i++) {
     if (call && call.signal && call.signal.aborted) {
-      throw new Error("Action cancelled");
+      const err = new Error("Action cancelled");
+      err.code = "cancelled";
+      throw err;
     }
     try {
       const r = await fetch("/__acde/status", {
@@ -15,19 +33,24 @@ async function waitUntilReady(call) {
       });
       if (r.ok) {
         const d = await r.json();
-        if (d && d.ready) return;
+        if (d && d.ready) {
+          if (call && typeof call.progress === "function") {
+            call.progress(0.85, "OneUptime ready, executing action...");
+          }
+          return;
+        }
         if (d && d.phase === "failed") {
           throw new Error(d.error || "OneUptime backend failed to start");
         }
         if (call && typeof call.progress === "function") {
           call.progress(
-            Math.min(0.8, 0.1 + i * 0.01),
+            Math.min(0.8, 0.1 + i * 0.006),
             d && d.phase ? "Waiting for OneUptime: " + d.phase : "Starting OneUptime...",
           );
         }
       }
     } catch (err) {
-      if (call && call.signal && call.signal.aborted) throw err;
+      if (isAbortError(err, call)) throw err;
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -53,9 +76,24 @@ async function callBackendJson(path, options, call) {
 
 if (!window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ && actions && typeof actions.handle === "function") {
   window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ = true;
+  window.__ONEUPTIME_ACTIVE_ACTIONS__ = 0;
+
+  function withActiveAction(fn) {
+    return async (args, call) => {
+      window.__ONEUPTIME_ACTIVE_ACTIONS__ = (window.__ONEUPTIME_ACTIVE_ACTIONS__ || 0) + 1;
+      try {
+        return await fn(args, call);
+      } finally {
+        window.__ONEUPTIME_ACTIVE_ACTIONS__ = Math.max(
+          0,
+          (window.__ONEUPTIME_ACTIVE_ACTIONS__ || 1) - 1,
+        );
+      }
+    };
+  }
 
   // 1. register_or_login
-  actions.handle("register_or_login", async (args, call) => {
+  actions.handle("register_or_login", withActiveAction(async (args, call) => {
     if (!args || typeof args !== "object") {
       return { error: { code: "bad_args", message: "Arguments must be an object" } };
     }
@@ -131,20 +169,19 @@ if (!window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ && actions && typeof actions.h
         };
       }
       if (args.navigateToDashboard !== false) {
+        window.__ONEUPTIME_ACTION_NAVIGATING__ = true;
         setTimeout(() => {
-          window.location.href = "/dashboard";
+          window.location.href = "/dashboard/";
         }, 80);
       }
       return { ok: true, output: { email, action: performed, loggedIn: true } };
     } catch (err) {
-      return {
-        error: { code: "failed", message: err instanceof Error ? err.message : String(err) },
-      };
+      return errorResult(err, call);
     }
-  });
+  }));
 
   // 2. create_http_monitor
-  actions.handle("create_http_monitor", async (args, call) => {
+  actions.handle("create_http_monitor", withActiveAction(async (args, call) => {
     if (!args || typeof args !== "object") {
       return { error: { code: "bad_args", message: "Arguments must be an object" } };
     }
@@ -193,14 +230,12 @@ if (!window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ && actions && typeof actions.h
       }
       return { ok: true, output: r.json };
     } catch (err) {
-      return {
-        error: { code: "failed", message: err instanceof Error ? err.message : String(err) },
-      };
+      return errorResult(err, call);
     }
-  });
+  }));
 
   // 3. create_status_page
-  actions.handle("create_status_page", async (args, call) => {
+  actions.handle("create_status_page", withActiveAction(async (args, call) => {
     if (!args || typeof args !== "object") {
       return { error: { code: "bad_args", message: "Arguments must be an object" } };
     }
@@ -240,20 +275,19 @@ if (!window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ && actions && typeof actions.h
         };
       }
       if (args.openInWindow === true && r.json.path) {
+        window.__ONEUPTIME_ACTION_NAVIGATING__ = true;
         setTimeout(() => {
           window.location.href = r.json.path;
         }, 80);
       }
       return { ok: true, output: r.json };
     } catch (err) {
-      return {
-        error: { code: "failed", message: err instanceof Error ? err.message : String(err) },
-      };
+      return errorResult(err, call);
     }
-  });
+  }));
 
   // 4. set_test_endpoint_mode
-  actions.handle("set_test_endpoint_mode", async (args, call) => {
+  actions.handle("set_test_endpoint_mode", withActiveAction(async (args, call) => {
     if (!args || typeof args !== "object") {
       return { error: { code: "bad_args", message: "Arguments must be an object" } };
     }
@@ -287,14 +321,12 @@ if (!window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ && actions && typeof actions.h
       }
       return { ok: true, output: r.json };
     } catch (err) {
-      return {
-        error: { code: "failed", message: err instanceof Error ? err.message : String(err) },
-      };
+      return errorResult(err, call);
     }
-  });
+  }));
 
   // 5. get_observability_report
-  actions.handle("get_observability_report", async (args, call) => {
+  actions.handle("get_observability_report", withActiveAction(async (args, call) => {
     if (args !== undefined && args !== null && typeof args !== "object") {
       return { error: { code: "bad_args", message: "Arguments must be an object" } };
     }
@@ -313,14 +345,12 @@ if (!window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ && actions && typeof actions.h
       }
       return { ok: true, output: r.json };
     } catch (err) {
-      return {
-        error: { code: "failed", message: err instanceof Error ? err.message : String(err) },
-      };
+      return errorResult(err, call);
     }
-  });
+  }));
 
   // 6. run_quick_probe
-  actions.handle("run_quick_probe", async (args, call) => {
+  actions.handle("run_quick_probe", withActiveAction(async (args, call) => {
     if (args !== undefined && args !== null && typeof args !== "object") {
       return { error: { code: "bad_args", message: "Arguments must be an object" } };
     }
@@ -354,9 +384,7 @@ if (!window.__ONEUPTIME_ACDE_ACTIONS_REGISTERED__ && actions && typeof actions.h
       }
       return { ok: true, output: { url, ...r.json } };
     } catch (err) {
-      return {
-        error: { code: "failed", message: err instanceof Error ? err.message : String(err) },
-      };
+      return errorResult(err, call);
     }
-  });
+  }));
 }

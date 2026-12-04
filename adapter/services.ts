@@ -189,6 +189,8 @@ export async function startPostgres(
 
   if (!fs.existsSync(path.join(pgData, "PG_VERSION"))) {
     pushLog(state, "postgres", "Initializing PostgreSQL data directory...");
+    // Clear any partial directory left behind if a previous first-run initdb was interrupted.
+    fs.rmSync(pgData, { recursive: true, force: true });
     fs.mkdirSync(pgData, { recursive: true, mode: 0o700 });
     const pwFile = path.join(pgSockDir, "pgpass");
     fs.writeFileSync(pwFile, `${secrets.pgPassword}\n`, { mode: 0o600 });
@@ -348,13 +350,25 @@ export async function startRedis(
   sup.children.set("redis", child);
   attachLogs(state, "redis", child, path.join(logsDir, "redis.log"));
 
-  child.on("exit", () => {
+  let exitedEarly: number | null = null;
+  child.on("exit", (code) => {
+    exitedEarly = code ?? 1;
     if (!sup.isShuttingDown()) state.services.redis = "error";
   });
 
   await waitForUnixSocket(redisSock, 15_000, sup.isShuttingDown);
+  if (exitedEarly !== null) {
+    throw new Error(`Redis exited prematurely with code ${exitedEarly}`);
+  }
   const deadline = Date.now() + 20_000;
+  let ponged = false;
   while (Date.now() < deadline) {
+    if (sup.isShuttingDown()) {
+      throw new Error("Shutting down");
+    }
+    if (exitedEarly !== null) {
+      throw new Error(`Redis exited prematurely with code ${exitedEarly}`);
+    }
     try {
       const ping = await runCommand(path.join(redisDir, "bin", "redis-cli"), [
         "-s", redisSock,
@@ -362,11 +376,17 @@ export async function startRedis(
         "--no-auth-warning",
         "PING",
       ]);
-      if (ping.stdout.trim() === "PONG") break;
+      if (ping.stdout.trim() === "PONG") {
+        ponged = true;
+        break;
+      }
     } catch {
       // Redis may still be loading AOF
     }
     await sleep(250);
+  }
+  if (!ponged) {
+    throw new Error(`Timed out waiting for Redis PONG on ${redisSock}`);
   }
   state.ipc.redisSocketPath = redisSock;
   state.services.redis = "ready";
@@ -707,6 +727,18 @@ export async function startOneUptimeApp(
   await waitForHttpOk(
     `http://127.0.0.1:${ports.app}/status/ready`,
     240_000,
+    sup.isShuttingDown,
+    () => {
+      if (exitedEarly !== null) {
+        throw new Error(`OneUptime App exited prematurely with code ${exitedEarly}`);
+      }
+    },
+  );
+
+  // Warm-check that OneUptime App is actively serving frontend assets (not stalled by initial worker boot burst)
+  await waitForHttpOk(
+    `http://127.0.0.1:${ports.app}/accounts/env.js`,
+    30_000,
     sup.isShuttingDown,
     () => {
       if (exitedEarly !== null) {

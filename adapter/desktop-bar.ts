@@ -6,7 +6,7 @@ export const DESKTOP_BAR_JS = `(function () {
   if (window.__ONEUPTIME_ACDE_BAR_LOADED__) return;
   window.__ONEUPTIME_ACDE_BAR_LOADED__ = true;
 
-  // Keep same-origin status-page / dashboard links inside the app window (no address bar in ACDE windows).
+  // Keep same-origin status-page / dashboard links inside the app window (no address bar or tabs in ACDE windows).
   document.addEventListener('click', function (ev) {
     var target = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
     if (!target) return;
@@ -21,7 +21,25 @@ export const DESKTOP_BAR_JS = `(function () {
     } catch (_) {}
   }, true);
 
-  // Enhance unlabeled icon buttons so accessibility tree always exposes readable names.
+  // Also intercept OneUptime's Navigation.navigate(..., { openInNewTab: true }) -> window.open(url, '_blank')
+  // for same-origin links (such as "View Status Page" in Dashboard) so they open cleanly inside the app window.
+  if (typeof window.open === 'function') {
+    var origOpen = window.open.bind(window);
+    window.open = function (url, target, features) {
+      if (typeof url === 'string' && url.trim()) {
+        try {
+          var parsed = new URL(url, window.location.origin);
+          if (parsed.origin === window.location.origin) {
+            window.location.href = parsed.pathname + parsed.search + parsed.hash;
+            return window;
+          }
+        } catch (_) {}
+      }
+      return origOpen(url, target, features);
+    };
+  }
+
+  // Enhance unlabeled icon buttons and form inputs so accessibility tree always exposes readable names.
   function ensureAccessibleLabels(root) {
     if (!root || !root.querySelectorAll) return;
     var buttons = root.querySelectorAll('button, [role="button"]');
@@ -36,6 +54,15 @@ export const DESKTOP_BAR_JS = `(function () {
         if (svgTitle && svgTitle.textContent) hint = svgTitle.textContent.trim();
       }
       if (hint) btn.setAttribute('aria-label', hint);
+    }
+    var fields = root.querySelectorAll('input:not([type="hidden"]), textarea, select');
+    for (var j = 0; j < fields.length; j++) {
+      var field = fields[j];
+      if (field.getAttribute('aria-label') || field.getAttribute('aria-labelledby')) continue;
+      if (field.id && document.querySelector('label[for="' + field.id.replace(/"/g, '') + '"]')) continue;
+      if (field.closest && field.closest('label')) continue;
+      var fHint = field.getAttribute('placeholder') || field.getAttribute('title') || field.getAttribute('name') || '';
+      if (fHint) field.setAttribute('aria-label', fHint);
     }
   }
 
@@ -118,6 +145,19 @@ export const DESKTOP_BAR_JS = `(function () {
       return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
         return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
       });
+    }
+
+    function triggerBlobDownload(filename, content, mimeType) {
+      var blob = new Blob([content], { type: mimeType });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
     }
 
     async function refreshTestEndpointBadge() {
@@ -213,12 +253,20 @@ export const DESKTOP_BAR_JS = `(function () {
       }
 
       async function updateMode(patch) {
-        await fetch('/__acde/test-endpoint', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(patch)
-        });
-        await loadState();
+        try {
+          var r = await fetch('/__acde/test-endpoint', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(patch)
+          });
+          if (!r.ok) {
+            document.getElementById('ou-te-status').textContent = 'Update failed: HTTP ' + r.status;
+            return;
+          }
+          await loadState();
+        } catch (e) {
+          document.getElementById('ou-te-status').textContent = 'Update failed: ' + e.message;
+        }
       }
 
       await loadState();
@@ -233,7 +281,8 @@ export const DESKTOP_BAR_JS = `(function () {
           navigator.clipboard.writeText(urlInput.value).catch(function () {});
         }
         urlInput.select();
-        document.getElementById('ou-te-status').textContent += ' | URL copied';
+        var st = document.getElementById('ou-te-status');
+        st.textContent = st.textContent.replace(/ \\| URL copied$/, '') + ' | URL copied';
       };
     };
 
@@ -306,11 +355,15 @@ export const DESKTOP_BAR_JS = `(function () {
       document.getElementById('ou-sh-refresh').onclick = loadHealth;
       document.getElementById('ou-sh-download').onclick = function () {
         if (!latestData) return;
-        var blob = new Blob([JSON.stringify(latestData, null, 2)], { type: 'application/json' });
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'oneuptime-stack-diagnostics.json';
-        a.click();
+        triggerBlobDownload(
+          'oneuptime-stack-diagnostics.json',
+          JSON.stringify(latestData, null, 2),
+          'application/json'
+        );
+        var summaryEl = document.getElementById('ou-sh-summary');
+        if (summaryEl) {
+          summaryEl.textContent = summaryEl.textContent.replace(/ \\| Downloaded.*$/, '') + ' | Downloaded oneuptime-stack-diagnostics.json';
+        }
       };
     };
 
@@ -353,25 +406,27 @@ export const DESKTOP_BAR_JS = `(function () {
       document.getElementById('ou-er-generate').onclick = generate;
       document.getElementById('ou-er-dl-md').onclick = function () {
         if (!reportData || !reportData.markdown) return;
-        var blob = new Blob([reportData.markdown], { type: 'text/markdown' });
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'oneuptime-report.md';
-        a.click();
+        triggerBlobDownload('oneuptime-report.md', reportData.markdown, 'text/markdown');
+        var st = document.getElementById('ou-er-status');
+        if (st) st.textContent = st.textContent.replace(/ \\| Downloaded.*$/, '') + ' | Downloaded oneuptime-report.md';
       };
       document.getElementById('ou-er-dl-json').onclick = function () {
         if (!reportData) return;
-        var blob = new Blob([JSON.stringify(reportData, null, 2)], { type: 'application/json' });
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'oneuptime-report.json';
-        a.click();
+        triggerBlobDownload('oneuptime-report.json', JSON.stringify(reportData, null, 2), 'application/json');
+        var st = document.getElementById('ou-er-status');
+        if (st) st.textContent = st.textContent.replace(/ \\| Downloaded.*$/, '') + ' | Downloaded oneuptime-report.json';
       };
     };
 
     ensureAccessibleLabels(document.body);
+    var labelScheduled = false;
     var obs = new MutationObserver(function () {
-      ensureAccessibleLabels(document.body);
+      if (labelScheduled) return;
+      labelScheduled = true;
+      (window.requestAnimationFrame || function (fn) { setTimeout(fn, 50); })(function () {
+        labelScheduled = false;
+        ensureAccessibleLabels(document.body);
+      });
     });
     obs.observe(document.body, { childList: true, subtree: true });
   }

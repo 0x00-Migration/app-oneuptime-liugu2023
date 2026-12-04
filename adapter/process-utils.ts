@@ -145,26 +145,62 @@ export function loadOrCreateSecrets(dataRoot: string): Secrets {
   return secrets;
 }
 
+export function persistTestEndpointPort(
+  dataRoot: string,
+  secrets: Secrets,
+  port: number,
+): void {
+  if (secrets.testEndpointPort === port) return;
+  secrets.testEndpointPort = port;
+  const secretsPath = path.join(dataRoot, "secrets.json");
+  fs.mkdirSync(dataRoot, { recursive: true });
+  fs.writeFileSync(secretsPath, `${JSON.stringify(secrets, null, 2)}\n`, {
+    mode: 0o600,
+  });
+}
+
 /**
  * Allocate 10 free loopback TCP ports via an unpatched child Node process
  * (server.ts runs under acde-listen.js which turns net.Server.listen into unix sockets).
+ * Reuses preferredTestEndpointPort when available so monitors targeting the built-in
+ * Test Endpoint continue working seamlessly across app restarts.
  */
-export async function allocateFreePorts(nodeBin: string): Promise<Ports> {
+export async function allocateFreePorts(
+  nodeBin: string,
+  preferredTestEndpointPort?: number,
+): Promise<Ports> {
+  const pref =
+    typeof preferredTestEndpointPort === "number" &&
+    Number.isInteger(preferredTestEndpointPort) &&
+    preferredTestEndpointPort >= 1024 &&
+    preferredTestEndpointPort <= 65535
+      ? preferredTestEndpointPort
+      : 0;
   const script = `
 const net = require("node:net");
-function getPort() {
+const preferredTestPort = ${pref};
+function getPort(preferred = 0) {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
     s.unref();
-    s.on("error", reject);
-    s.listen(0, "127.0.0.1", () => {
+    s.on("error", (err) => {
+      if (preferred > 0) {
+        getPort(0).then(resolve, reject);
+      } else {
+        reject(err);
+      }
+    });
+    s.listen(preferred, "127.0.0.1", () => {
       resolve({ server: s, port: s.address().port });
     });
   });
 }
 (async () => {
   const held = [];
-  for (let i = 0; i < 10; i++) held.push(await getPort());
+  // Hold the preferred test endpoint port first so the other 9 dynamic allocations cannot grab it.
+  const testHeld = await getPort(preferredTestPort);
+  for (let i = 0; i < 9; i++) held.push(await getPort(0));
+  held.push(testHeld);
   const ports = held.map((h) => h.port);
   await Promise.all(held.map((h) => new Promise((r) => h.server.close(r))));
   process.stdout.write(JSON.stringify(ports));
