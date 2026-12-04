@@ -480,23 +480,23 @@ function buildClickHouseConfigXml(opts: {
   <keep_alive_timeout>10</keep_alive_timeout>
   <max_concurrent_queries>16</max_concurrent_queries>
   <concurrent_threads_soft_limit_num>4</concurrent_threads_soft_limit_num>
-  <max_thread_pool_size>96</max_thread_pool_size>
-  <max_thread_pool_free_size>4</max_thread_pool_free_size>
+  <max_thread_pool_size>160</max_thread_pool_size>
+  <max_thread_pool_free_size>8</max_thread_pool_free_size>
   <thread_pool_queue_size>256</thread_pool_queue_size>
   <io_thread_pool_size>2</io_thread_pool_size>
   <max_io_thread_pool_size>4</max_io_thread_pool_size>
   <max_io_thread_pool_free_size>1</max_io_thread_pool_free_size>
   <background_pool_size>2</background_pool_size>
   <background_merges_mutations_concurrency_ratio>2</background_merges_mutations_concurrency_ratio>
-  <background_schedule_pool_size>2</background_schedule_pool_size>
+  <background_schedule_pool_size>8</background_schedule_pool_size>
   <background_distributed_schedule_pool_size>1</background_distributed_schedule_pool_size>
   <background_message_broker_schedule_pool_size>1</background_message_broker_schedule_pool_size>
   <background_buffer_flush_schedule_pool_size>1</background_buffer_flush_schedule_pool_size>
   <background_fetches_pool_size>1</background_fetches_pool_size>
   <background_move_pool_size>1</background_move_pool_size>
   <background_common_pool_size>1</background_common_pool_size>
-  <tables_loader_foreground_pool_size>1</tables_loader_foreground_pool_size>
-  <tables_loader_background_pool_size>1</tables_loader_background_pool_size>
+  <tables_loader_foreground_pool_size>2</tables_loader_foreground_pool_size>
+  <tables_loader_background_pool_size>2</tables_loader_background_pool_size>
   <asynchronous_metrics_update_period_s>60</asynchronous_metrics_update_period_s>
   <merge_tree>
     <number_of_free_entries_in_pool_to_lower_max_size_of_merge>1</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
@@ -641,7 +641,7 @@ export async function startClickHouse(
 
   await waitForHttpOk(
     `http://127.0.0.1:${ports.chHttp}/ping`,
-    45_000,
+    90_000,
     sup.isShuttingDown,
     () => {
       if (exitedEarly !== null) {
