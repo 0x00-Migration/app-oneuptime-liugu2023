@@ -181,7 +181,10 @@ function bundlePostgresSharedLibs(stageDir) {
     for (const line of res.stdout.split("\n")) {
       const m = line.match(/^\s*(\S+)\s+=>\s+(\S+)/);
       if (!m) continue;
-      const [, soname, resolved] = m;
+      const [, rawName, resolved] = m;
+      // Some distros (e.g. Nix-based Dopame OS) list the loader by absolute path:
+      // "/nix/store/.../ld-linux-x86-64.so.2 => ...". Match and copy by basename.
+      const soname = path.basename(rawName);
       if (SYSTEM_CORE_LIB_RE.test(soname)) continue;
       if (resolved === "not") {
         missing.add(`${path.basename(bin)}: ${soname}`);
